@@ -21,7 +21,22 @@ priv fn hit_visible(h: Host, b: u32) -> bool {
     let s = box_style(h, b)
     if s >= h.view.styles.pool.len() { return false }
     let t: view css.TextStyle = h.view.styles.texts[h.view.styles.pool[s].text]
-    t.visibility is .Visible && t.pointer_events
+    t.visibility is .Visible && t.pointer_events && !hit_inert(h, b)
+}
+/// Whether `inert` on what a box is in, as rendered, hides it from the pointer. A modal dialog
+/// escapes what is around it, but not its own attribute.
+priv fn hit_inert(h: Host, b: u32) -> bool {
+    let .Some(inert) = h.doc.atoms.find("inert") else { return false }
+    let at = b
+    while at != NO_BOX && h.view.tree.boxes[at].node.is_none() { at = h.view.tree.boxes[at].parent }
+    if at == NO_BOX { return false }
+    let n = h.view.tree.boxes[at].node
+    while n.is_some() {
+        if h.doc.has_attr(n, inert) { return true }
+        if h.doc.at(n).flags & dom.F_MODAL != 0 { return false }
+        n = shown_parent(h, n)
+    }
+    false
 }
 priv fn in_top_layer(h: Host, b: u32) -> bool {
     if h.doc.top_layer.is_empty() { return false }

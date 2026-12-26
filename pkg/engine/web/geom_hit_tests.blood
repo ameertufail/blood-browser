@@ -25,3 +25,30 @@ test "legacy rectangular clips exclude hit targets including positioned children
     assert at_point(mut p,html,20,20) == "\"b\""
     assert at_point(mut p,html,48,20) == "\"a\""
 }
+
+test "a point passes through inert elements and what is inside them" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { width: 300.0, height: 200.0, scripts: true, visuals: false })
+    defer p.close()
+    let below = "<button id=u style='display:block;width:50px;height:20px'></button>"
+    assert at_point(mut p, "$below<div id=o style='position:fixed;inset:0'>x</div>", 20, 10) == "\"o\""
+    assert at_point(mut p, "$below<div id=o inert style='position:fixed;inset:0'>x</div>", 20, 10) == "\"u\""
+    assert at_point(mut p, "$below<div inert><div id=o style='position:fixed;inset:0'>x</div></div>", 20, 10) == "\"u\""
+}
+
+test "a modal dialog escapes its ancestors' inertness, but not its own" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { width: 300.0, height: 200.0, scripts: true, visuals: false })
+    defer p.close()
+    let _ = p.set_content("<!doctype html><div inert><dialog id=d style='margin:0;border:0;padding:0;width:100px;height:100px'><p id=t style='margin:0;height:50px'></p></dialog></div>", "https://example.test/")
+    assert p.evaluate("d.showModal();document.elementFromPoint(20,20).id")? == "\"t\""
+    assert p.evaluate("d.inert=true;document.elementFromPoint(20,20).id")? == "\"\""
+}
+
+test "a point passes through what is slotted into an inert part of a shadow tree" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { width: 300.0, height: 200.0, scripts: true, visuals: false })
+    defer p.close()
+    let _ = p.set_content("<!doctype html><style>body{margin:0}</style><button id=u style='display:block;width:50px;height:20px'></button><div id=h><b id=s style='position:fixed;inset:0'>x</b></div>", "https://example.test/")
+    assert p.evaluate("h.attachShadow({mode:'open'}).innerHTML='<div inert><slot></slot></div>';document.elementFromPoint(20,10).id")? == "\"u\""
+    // Text has no element of its own in the slot: the nearest is the host, which isn't inert.
+    assert p.evaluate("h.textContent='xxxx';h.shadowRoot.innerHTML='<div style=\"position:fixed;inset:0;font:80px serif\"><slot></slot></div>';document.elementFromPoint(20,10).id")? == "\"h\""
+    assert p.evaluate("h.shadowRoot.firstChild.inert=true;document.elementFromPoint(20,10).id")? == "\"u\""
+}
