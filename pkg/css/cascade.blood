@@ -53,7 +53,7 @@ priv fn win(mut w: Winners, fields: [Field], origin: u8, layer_id: u32, phase: u
         write_field(mut w.props, p, move v)
     }
 }
-priv fn pass_block(mut cache: VarCache, st: Styles, d: dom.Document, n: base.NodeId, b: Block, important: bool, mut w: Winners, phase: u64, origin: u8, layer_id: u32, rule_id:u64, base_url:str) {
+priv fn pass_block(mut cache: VarCache, e: Engine, st: Styles, d: dom.Document, n: base.NodeId, b: Block, important: bool, mut w: Winners, phase: u64, origin: u8, layer_id: u32, rule_id:u64, base_url:str) {
     w.rule_id = rule_id
     let i = b.declarations.len()
     while i != 0 {
@@ -106,8 +106,8 @@ priv fn pass_block(mut cache: VarCache, st: Styles, d: dom.Document, n: base.Nod
             }
             let saw_attr = false
             let owner = if w.owner == NO_STYLE { NO_STYLE } else { variable_owner(st,w.owner) }
-            let bindings = if owner == NO_STYLE { Bindings { st,source:w.inherited_owner,base:w.vars } }
-                else { Bindings { st,source:st.resolved[owner].var_parent,base:st.resolved[owner].vars,
+            let bindings = if owner == NO_STYLE { Bindings { st,source:w.inherited_owner,base:w.vars,regs:e.registrations } }
+                else { Bindings { st,source:st.resolved[owner].var_parent,base:st.resolved[owner].vars,regs:e.registrations,
                     raw:if w.raw { cache.raw.get_view(w.owner) } else { .None } } }
             let fields = if w.owner == NO_STYLE { dynamic_fields(d,n,decl,bindings,w.tainted,mut saw_attr) }
                 else { dynamic_fields(d,n,decl,bindings,st.resolved[variable_owner(st,w.owner)].tainted,mut saw_attr) }
@@ -275,11 +275,11 @@ priv fn cascade(mut cache: VarCache, e: Engine, d: dom.Document, n: base.NodeId,
             for h in hits {
                 if h.pseudo != pseudo { continue }
                 if !inlined && ((!imp && h.encapsulation >= LOCAL_TREE) || (imp && h.r.origin == 2 && h.encapsulation <= LOCAL_TREE)) {
-                    pass_block(mut cache, st, d, n, inline, imp, mut w, phase, 2, 1, std.u64.MAX, document_base)
+                    pass_block(mut cache, e, st, d, n, inline, imp, mut w, phase, 2, 1, std.u64.MAX, document_base)
                     inlined = true
                 }
                 if !imp && !hinted && h.r.origin != 2 {
-                    pass_block(mut cache, st, d, n, hint, false, mut w, phase, 2, 2, std.u64.MAX-1, document_base)
+                    pass_block(mut cache, e, st, d, n, hint, false, mut w, phase, 2, 2, std.u64.MAX-1, document_base)
                     hinted = true
                 }
                 let origin = h.r.origin
@@ -288,10 +288,10 @@ priv fn cascade(mut cache: VarCache, e: Engine, d: dom.Document, n: base.NodeId,
                 let layer = if h.r.layer_id == std.u32.MAX { std.u32.MAX - h.encapsulation.to_u32() } else { h.r.layer_id }
                 let sheet = e.sheets[holder(e.sheets,h.r.sheet,e.author_start)]
                 let base_url:view str = if sheet.base_url.is_empty() { document_base } else { sheet.base_url }
-                pass_block(mut cache,st,d,n,sheet.rules[h.r.rule].block,imp,mut w,phase,origin,layer,(h.r.sheet.to_u64() << 32) | h.r.rule.to_u64(),base_url)
+                pass_block(mut cache,e,st,d,n,sheet.rules[h.r.rule].block,imp,mut w,phase,origin,layer,(h.r.sheet.to_u64() << 32) | h.r.rule.to_u64(),base_url)
             }
-            if !inlined { pass_block(mut cache, st, d, n, inline, imp, mut w, phase, 2, 1, std.u64.MAX, document_base) }
-            if !imp && !hinted { pass_block(mut cache, st, d, n, hint, false, mut w, phase, 2, 2, std.u64.MAX-1, document_base) }
+            if !inlined { pass_block(mut cache, e, st, d, n, inline, imp, mut w, phase, 2, 1, std.u64.MAX, document_base) }
+            if !imp && !hinted { pass_block(mut cache, e, st, d, n, hint, false, mut w, phase, 2, 2, std.u64.MAX-1, document_base) }
         }
         if phase == 0 && !w.url_sources.is_empty() { resolve_registered_urls(mut w,e,document_base) }
         if phase == 0 && !w.custom.is_empty() {
@@ -300,7 +300,7 @@ priv fn cascade(mut cache: VarCache, e: Engine, d: dom.Document, n: base.NodeId,
             for reg in e.registrations {
                 if w.custom.contains(reg.name) && lookup_var(st,w.inherited_owner,w.vars,reg.name).is_none() { set_default(mut w.vars, reg) }
             }
-            let keyword = resolve_vars(d, n, st,w.inherited_owner,mut w.vars, mut w.tainted, mut w.saw_attr)
+            let keyword = resolve_vars(d, n, st,w.inherited_owner,mut w.vars, mut w.tainted, mut w.saw_attr, e.registrations)
             if keyword { var_keywords(mut w,st,e.registrations) }
             if !w.url_sources.is_empty() { resolve_registered_urls(mut w,e,document_base) }
             for reg in e.registrations {

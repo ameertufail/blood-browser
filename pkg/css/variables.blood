@@ -64,6 +64,7 @@ priv struct Bindings {
     st:view Styles
     source:u32
     base:view Map<str,Option<str>>
+    regs:view Vec<Registration>
     raw:Option<view Map<str,str>> = .None
 }
 
@@ -129,6 +130,9 @@ priv fn replace_vars(d: dom.Document, n: base.NodeId, text: str, vars: Bindings,
                 if tainted.contains(name) || (!vars.base.contains(name) && inherited_taint(vars.st,vars.source,name)) { ex.taint_count += 1 }
                 ex.stack.push(name.clone())
                 value = replace_vars(d, n, raw, vars, tainted, mut ex, depth + 1)
+                // Values are put in before they are computed, and a registered zero is a length by then.
+                let sized:Option<str> = if value is .Some(text) { registered_zeros(vars.regs,name,text) } else { .None }
+                if sized.is_some() { value = move sized }
                 let size = ex.stack.len()
                 ex.stack.truncate(size - 1)
                 if ex.cycles.contains(name) { value = .None }
@@ -182,7 +186,7 @@ priv fn substitute(d: dom.Document, n: base.NodeId, text: str, vars: Bindings, m
     out
 }
 /// Answers whether what came out of a `var()` is a keyword like `inherit`, which is then what the property says.
-priv fn resolve_vars(d: dom.Document, n: base.NodeId, st:Styles, source:u32, mut vars: Map<str,Option<str>>, mut tainted:Set<str>, mut saw_attr: bool) -> bool {
+priv fn resolve_vars(d: dom.Document, n: base.NodeId, st:Styles, source:u32, mut vars: Map<str,Option<str>>, mut tainted:Set<str>, mut saw_attr: bool, regs:Vec<Registration>) -> bool {
     if vars.is_empty() { return false }
     // Resolve against the original map. Most inherited values are already
     // literal; don't clone all keys and values into a second map for them.
@@ -194,7 +198,7 @@ priv fn resolve_vars(d: dom.Document, n: base.NodeId, st:Styles, source:u32, mut
         if text.len() < 1048576 && !may_expand(text) { continue }
         let name = keys[i]
         let ex = Expansion { cycles: Set.new(), stack: [name.clone()] }
-        let result = replace_vars(d, n, text, Bindings { st,source,base:vars }, tainted, mut ex, 0)
+        let result = replace_vars(d, n, text, Bindings { st,source,base:vars,regs }, tainted, mut ex, 0)
         if ex.taint_count != 0 { tainted.insert(name.clone()) }
         if ex.saw_attr { saw_attr = true }
         if ex.cycles.contains(name) { result = .None }
