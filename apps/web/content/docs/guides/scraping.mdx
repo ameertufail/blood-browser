@@ -32,6 +32,25 @@ blood-browser markdown --no-links --no-images \
 Expect `See the map.` These flags change output, not network access.
 Use `--block image` to prevent image requests.
 
+## Keep the source
+
+```sh
+blood-browser markdown --front-matter \
+  --html '<title>Walks</title><p>Start at the bridge.</p>' \
+  https://guide.test/trips
+```
+
+Expect YAML front matter between two `---` lines, then the text. Here it has
+`title: "Walks"` and `source: "https://guide.test/trips"`. Notes apps and
+static sites read this block.
+
+`source` is the address after redirects. `canonical`, `description`, `author`,
+`published`, `modified` and `language` appear when the page has them. The
+values are the page's own claims. With `--selector` or `--main-only` the block
+still describes the whole page. If a server sends Markdown that already has
+front matter, that stays below the new block as text. `render` doesn't take
+this option.
+
 ## Collect URLs
 
 ```sh

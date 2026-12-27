@@ -140,6 +140,10 @@ pub fn metadata(d: dom.Document) -> str {
 
 pub fn metadata_at(d: dom.Document, root: base.NodeId) -> str {
     if root.ix >= d.nodes.len() { return "null" }
+    std.json.encode(read_meta(d, root))
+}
+
+priv fn read_meta(d: dom.Document, root: base.NodeId) -> Meta {
     let b = base_of(d, "")
     let m = Meta { open_graph: Map.new(), twitter: Map.new() }
     let items: Vec<base.NodeId> = []
@@ -183,5 +187,5 @@ pub fn metadata_at(d: dom.Document, root: base.NodeId) -> str {
     if m.title.is_empty() { m.title = fallback_meta(m, "title") }
     if m.description.is_empty() { m.description = fallback_meta(m, "description") }
     if m.canonical.is_empty() { m.canonical = url_value(b, fallback_meta(m, "url")) }
-    std.json.encode(m)
+    m
 }

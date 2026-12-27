@@ -11,7 +11,8 @@ blood-browser markdown URL --main-only --no-images
 
 See [the extraction schema](../../docs/extract.md) for field types, table
 span expansion, links and metadata. Tables default to JSON. Markdown also
-takes `--no-links` to keep the labels without their destinations.
+takes `--no-links` to keep the labels without their destinations, and `--front-matter`
+to start with the title, address and other metadata of the page as YAML.
 `--selector` sets the root to the first match; this applies to text,
 Markdown, HTML, links, metadata, tables and field extraction. Use `:scope`
 in an extraction spec to read the selected root itself. URLs still resolve

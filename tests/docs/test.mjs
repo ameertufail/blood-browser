@@ -61,6 +61,7 @@ const checks = {
   commands: [json({markdown:'# Final\n',html:'<h1>Final</h1>'}),json({text:'Tea\n\nCoffee',data:2})],
   cdp: ['cdp-server', out=>assert.match(JSON.parse(out).webSocketDebuggerUrl,/^ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\//), 'page reader\n'],
   'guides/scraping': ['## Walks\n\nSee [the map](https://guide.test/map).\n','See the map.\n',
+    '---\ntitle: "Walks"\nsource: "https://guide.test/trips"\n---\n\nStart at the bridge.\n',
     json([{url:'https://guide.test/map',text:'Map',internal:true,rel:''}]),
     out => {
       const {title,description,json_ld} = JSON.parse(out);

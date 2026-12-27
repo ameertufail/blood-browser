@@ -91,6 +91,8 @@ pub struct Job {
     pub csv: bool = false
     pub main_only: bool = false
     pub prefer_markdown: bool = false
+    /// Markdown: start with what the page says about itself, as YAML.
+    pub front_matter: bool = false
     pub links: bool = true
     pub images: bool = true
 
