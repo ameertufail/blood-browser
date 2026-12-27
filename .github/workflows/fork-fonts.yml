@@ -1,0 +1,27 @@
+name: Fork fonts
+on:
+  push:
+    branches: ['test-fonts*']
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Probe
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/p" && cd "$RUNNER_TEMP/p" && npm init -y >/dev/null
+          npm i --no-audit --no-fund puppeteer-core@24 pngjs @context-dot-dev/blood-browser@0.1.10 >/dev/null
+          cp "$GITHUB_WORKSPACE/.github/probe.mjs" .
+          if [ "$RUNNER_OS" = macOS ]; then C='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'; else C=$(command -v google-chrome); fi
+          B=$(find node_modules/@context-dot-dev -type f -name 'blood-browser*' -perm -u+x ! -name '*.cjs' ! -name '*.js' | head -1); echo "$B"
+          node probe.mjs "$C" "$PWD/$B" 2>&1 | tee out.txt || { tail -5 out.txt | cut -c1-300 | sed 's/^/::error::/'; exit 1; }
