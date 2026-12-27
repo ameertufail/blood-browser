@@ -1,0 +1,40 @@
+/// A double-click in File Explorer opens the Windows program in a console window of its own,
+/// which closes with it. Say how to use the program and keep that window open until Enter.
+namespace app
+
+priv const DOUBLE_CLICK: str = """
+Blood Browser is a command-line program. It has no window or installer to click through.
+Open PowerShell and run it there with a command and a page address.
+
+In the folder of the downloaded file:
+  .\\blood-browser-windows-x64.exe html example.com
+
+Or install it first, then use it from any folder:
+  blood-browser html example.com
+
+Install steps: https://github.com/context-dot-dev/blood-browser/blob/main/docs/WINDOWS.md
+All commands:  blood-browser help
+
+Press Enter to close this window.
+"""
+
+/// `sharing` counts the processes on this console: a shell or script that started the program is
+/// one of them. A program started with a hidden console has no `window`, so nobody could press Enter.
+priv fn double_clicked(args: u64, sharing: u32, window: bool, terminals: bool) -> bool {
+    args == 0 && sharing == 1 && window && terminals
+}
+
+/// True when it showed the note and waited. Always false on other systems.
+priv fn double_click_note(args: u64) -> bool needs { std.sys.Host, Sys } {
+    if std.os.target() is .Windows {
+        let first: u32 = 0
+        let sharing = Sys.console_processes(mut first, 1)
+        let terminals = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) && std.sys.Stdio.is_tty(2)
+        if !double_clicked(args, sharing, Sys.console_window() != 0, terminals) { return false }
+        let _ = try std.sys.Stdio.write_out(DOUBLE_CLICK)
+        let line = std.bytes.Bytes.new()
+        let _ = try std.sys.Stdio.read_in(mut line)
+        return true
+    }
+    false
+}

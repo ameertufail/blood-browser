@@ -30,6 +30,8 @@ if (-not ((Get-Content SHA256SUMS) -contains "$hash  $exe")) { throw 'Unexpected
 .\blood-browser-windows-x64.exe html example.com
 ```
 
+This is a command-line program, not an installer. A double-click only opens a window that says so and waits for Enter. Run it from PowerShell as shown above.
+
 Releases containing the Windows npm package also work with `npx -y @context-dot-dev/blood-browser html example.com`. Leave optional dependencies enabled. Node and the launcher resolve a matching `@context-dot-dev/blood-browser-win32-x64` package locally.
 
 ## Scope
