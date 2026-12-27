@@ -44,6 +44,7 @@ priv fn page_spec() -> cli.Spec {
     option(mut s, "output", "o", "File, or - for stdout (default)")
     flag(mut s, "sync", "Flush output files and parent directories for power-loss durability")
     option(mut s, "concurrency", "j", "Parallel pages, 1..64 (default 4)")
+    option(mut s, "urls-file", "", "More URLs from a text file, one per line, or - for stdin; lines starting with # are skipped")
     option(mut s, "html", "", "Use literal HTML; URL sets the base")
     option(mut s, "viewport", "", "WIDTHxHEIGHT in CSS pixels (1280x720)")
     option(mut s, "width", "", "Viewport width")
@@ -131,6 +132,27 @@ priv fn cookies_from(mut r: ApiRequest, text: str) fails { ApiError } {
     }
 }
 
+/// One URL per line. Tolerates what Windows editors and shells add: a byte order mark and CRLF.
+priv fn listed_urls(mut urls: Vec<str>, text: str) fails { ApiError } {
+    let start: u64 = if text.starts_with("\u{feff}") { 3 } else { 0 }
+    let before = urls.len()
+    let n: u64 = 0
+    for line in text[start..].lines() {
+        n += 1
+        let url = line.trim()
+        if url == "" || url.starts_with("#") { continue }
+        urls.push(tidy_url(url) catch { ApiError { message, .. } => fail bad("--urls-file line $n: $message") })
+    }
+    if urls.len() == before { fail bad("no URLs in --urls-file") }
+}
+
+priv fn read_urls_file(path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if path != "-" { return std.sys.Fs.read(path)? }
+    let buf = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut buf)? > 0 {}
+    std.bytes.Bytes.into_vec(move buf)
+}
+
 priv struct Batch {
     job: Job
     urls: Vec<str>
@@ -141,7 +163,7 @@ priv struct Batch {
     width: u64
 }
 
-priv fn batch(what: What, m: cli.Matches) -> Batch needs { std.sys.Fs } fails { ApiError, std.sys.IoError } {
+priv fn batch(what: What, m: cli.Matches) -> Batch needs { std.sys.Fs, std.sys.Stdio } fails { ApiError, std.sys.IoError } {
     let r = ApiRequest { job: Job { what, native_depth: NATIVE_DEPTH } }
     for name in ["paper","margin","page-ranges","html","width","height","scale","selector","format","text-aa","fixed-font","quality","animations","wait-until","wait-for","wait-function","delay-ms","advance-ms","settle-ms","timeout","header","cookie","user-agent","language","proxy","no-proxy","script","spec","clock-ms","seed","timezone"] {
         let key = if name == "timeout" { "timeout_ms" } else { name.replace("-", "_") }
@@ -179,6 +201,10 @@ priv fn batch(what: What, m: cli.Matches) -> Batch needs { std.sys.Fs } fails { 
         if what is .Extract && r.job.spec == "" { r.job.spec = operands.pop() ?? "" }
     }
     for url in operands { urls.push(tidy_url(url)?) }
+    if has(m, "urls-file") {
+        let bytes = read_urls_file(value(m, "urls-file", ""))?
+        listed_urls(mut urls, std.text.from_utf8_slice(bytes) ?? fail bad("--urls-file isn't UTF-8"))?
+    }
     if urls.len() == 0 { urls.push("") }
     r.job.url = urls[0].clone()
     check_job(r.job)?
@@ -233,7 +259,7 @@ priv fn emit(b: Batch, n: u64, move o: Output) -> u8 needs { std.sys.Host, std.o
 
 /// A bare URL needs neither the option grammar nor a copy of the arguments.
 /// Use the ordinary validations and job defaults, including for errors.
-priv fn parse_batch(what: What, args: Vec<str>) -> Batch needs { std.sys.Fs } fails { ApiError, cli.Usage, std.sys.IoError } {
+priv fn parse_batch(what: What, args: Vec<str>) -> Batch needs { std.sys.Fs, std.sys.Stdio } fails { ApiError, cli.Usage, std.sys.IoError } {
     if args.len() == 2 && !args[1].starts_with("-") {
         let job = Job { what, url: tidy_url(args[1])?, native_depth: NATIVE_DEPTH }
         check_job(job)?
