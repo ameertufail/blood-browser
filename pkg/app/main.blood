@@ -6,6 +6,7 @@ pub fn main() -> u8 {
     let entered = std.perf.now_ns()
     provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks, Sys } {
         let args = std.os.args()
+        if double_click_note(args.len()) { return 0 }
         if std.os.target() is .Windows && args.len() == 2 && args[0] == "__windows_root" {
             let der = std.enc.base64_decode_vec(args[1], .Standard) ?? return 2
             return if Sys.resolve_root(der.view_of()) == 1 { 0 } else { 1 }

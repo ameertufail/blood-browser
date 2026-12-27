@@ -1,0 +1,18 @@
+namespace app
+
+test "only a double-click keeps the Windows console open" {
+    assert double_clicked(0, 1, true, true)
+    // Any argument, even in a window of its own.
+    assert !double_clicked(1, 1, true, true)
+    // Started from a shell or script, which shares the console, or with no console at all.
+    assert !double_clicked(0, 2, true, true) && !double_clicked(0, 3, true, true) && !double_clicked(0, 0, false, false)
+    // A hidden console: nobody can see the note or press Enter.
+    assert !double_clicked(0, 1, false, true)
+    // Redirected input or output.
+    assert !double_clicked(0, 1, true, false)
+}
+
+test "the double-click note says how to run and install the program" {
+    assert DOUBLE_CLICK.contains("  .\\blood-browser-windows-x64.exe html example.com\n")
+    assert DOUBLE_CLICK.contains("docs/WINDOWS.md\n") && DOUBLE_CLICK.ends_with("Press Enter to close this window.\n")
+}

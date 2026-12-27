@@ -11,6 +11,10 @@ pub const WORKER_ARG: str = "__worker"
 pub shareable extern service Sys {
     @target(os: "windows")
     fn resolve_root(der: [u8]) -> i32 = "blood_windows_chain";
+    @target(os: "windows")
+    fn console_processes(mut ids: u32, count: u32) -> u32 = "GetConsoleProcessList";
+    @target(os: "windows")
+    fn console_window() -> u64 = "GetConsoleWindow";
     @target(os: "linux")
     fn parent_pid() -> i32 = "getppid";
     @target(os: "linux")
