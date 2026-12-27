@@ -1,0 +1,79 @@
+namespace css
+
+priv fn zero_page(mut d: dom.Document) -> (base.NodeId, base.NodeId) {
+    let a = d.create_element("div")
+    let b = d.create_element("span")
+    d.append(d.root,a)
+    d.append(a,b)
+    (a, b)
+}
+
+test "a registered length with a unitless zero as initial value is 0px inside calc" {
+    let d = dom.Document.new()
+    let (a, b) = zero_page(mut d)
+    let e = Engine.new(Media {})
+    e.set_sheets([parse_sheet("""
+    @property --w { syntax:"<length>"; inherits:false; initial-value:0 }
+    div { width:calc(100px + var(--w)); box-shadow:0 0 0 calc(1px + var(--w)) #dcdfe3; --ring:calc(1px + var(--w)) }
+    span::before { content:'x'; width:calc(7px + var(--w)) }
+    ""","")])
+    let st = e.style_all(mut d)
+    assert computed_text(st,a,.None,"width") == "100px"
+    assert computed_text(st,a,.None,"box-shadow") == "rgb(220, 223, 227) 0px 0px 0px 1px"
+    assert computed_text(st,a,.None,"--w") == "0px"
+    assert computed_text(st,a,.None,"--ring") == "calc(1px + 0px)"
+    assert computed_text(st,b,.Before,"width") == "7px"
+}
+
+test "a declared or inherited unitless zero follows the registered syntax" {
+    let d = dom.Document.new()
+    let (a, b) = zero_page(mut d)
+    let e = Engine.new(Media {})
+    assert e.register_property("--w","<length>",true,.Some("5px")) == RegisterResult.Applied
+    e.set_sheets([parse_sheet("""
+    div { --z:0; --w:var(--z); --copy:x var(--w); width:calc(100px + var(--w)) }
+    span { --copy:y var(--w); width:calc(50px + var(--w)) }
+    span::before { content:'x'; --w:0; width:calc(7px + var(--w)) }
+    ""","")])
+    let st = e.style_all(mut d)
+    assert computed_text(st,a,.None,"width") == "100px"
+    assert computed_text(st,a,.None,"--w") == "0px"
+    assert computed_text(st,a,.None,"--z") == "0"
+    assert computed_text(st,a,.None,"--copy") == "x 0px"
+    assert computed_text(st,b,.None,"width") == "50px"
+    assert computed_text(st,b,.None,"--w") == "0px"
+    assert computed_text(st,b,.None,"--copy") == "y 0px"
+    assert computed_text(st,b,.Before,"width") == "7px"
+}
+
+test "only a syntax that reads zero as a length gives it a unit" {
+    // The syntax, a value, and what var() puts in its place.
+    let cases: Vec<(str, str, str)> = [
+        ("<length-percentage>", "0", "0px"), ("<length>+", "0 0", "0px 0px"), ("<length>+", "2px 0", "2px 0px"),
+        ("<length>#", "0, 1px", "0px, 1px"), ("<length> | auto", "0", "0px"), ("auto | <length>", "0", "0px"),
+        ("<length> | auto", "auto", "auto"), ("<length> | <number>", "0", "0px"), ("<number> | <length>", "0", "0"),
+        ("<number>", "0", "0"), ("<integer>", "0", "0"), ("*", "0", "0"), ("<length>", "10px", "10px")]
+    for c in cases {
+        // Once as the initial value, once declared over another one.
+        for declared in [false, true] {
+            let d = dom.Document.new()
+            let (a, _) = zero_page(mut d)
+            let e = Engine.new(Media {})
+            assert e.register_property("--w",c.0,false,if declared { .None } else { .Some(c.1.clone()) }) == RegisterResult.Applied
+            let own = if declared { "--w:${c.1};" } else { "" }
+            e.set_sheets([parse_sheet("div { $own --copy:x var(--w) }","")])
+            let st = e.style_all(mut d)
+            assert computed_text(st,a,.None,"--copy") == "x ${c.2}"
+        }
+    }
+}
+
+test "a unitless zero as initial value does not store variables at every element" {
+    let d = dom.Document.new()
+    let (a, b) = zero_page(mut d)
+    let e = Engine.new(Media {})
+    e.set_sheets([parse_sheet("@property --w { syntax:\"<length>\"; inherits:false; initial-value:0 } span { width:calc(1px + var(--w)) }","")])
+    let st = e.style_all(mut d)
+    assert st.resolved[st.of_node[b.ix]].var_source == st.of_node[a.ix]
+    assert computed_text(st,b,.None,"width") == "1px"
+}

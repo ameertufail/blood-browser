@@ -143,7 +143,7 @@ priv fn container_condition(e:Engine,st:Styles,d:dom.Document,n:base.NodeId,s:Sr
     let id = st.of_node[n.ix]
     let owner = st.resolved[id].var_source
     let src = if owner == NO_STYLE { id } else { owner }
-    let vars = Bindings { st,source:st.resolved[src].var_parent,base:st.resolved[src].vars }
+    let vars = Bindings { st,source:st.resolved[src].var_parent,base:st.resolved[src].vars,regs:e.registrations }
     let saw = false
     if !style {
         let q = span_text(s,a,z).replace("inline-size",if u.vertical { "height" } else { "width" })

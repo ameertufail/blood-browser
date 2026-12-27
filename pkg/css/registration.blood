@@ -56,6 +56,7 @@ priv fn make_registration(name: str, syntax: str, inherits: bool, initial: Optio
         }
     }
     let canonical:Option<str> = .None
+    let first = initial.clone()
     if initial is .Some(x) {
         let s = tokenize(x)
         for i in 0..end_of(s) {
@@ -67,8 +68,10 @@ priv fn make_registration(name: str, syntax: str, inherits: bool, initial: Optio
         if v is .Color(_) | .Num(_) | .Dim { u:.Px,.. } | .Dim { u:.Pct,.. } {
             canonical = .Some(val_text(v))
         }
+        let sized = zero_lengths(syntax,x)
+        if sized.is_some() { first = move sized }
     }
-    .Some(Registration { name: base.own(name), syntax: base.own(syntax), initial: initial.clone(), inherits, canonical:move canonical })
+    .Some(Registration { name: base.own(name), syntax: base.own(syntax), initial: move first, inherits, canonical:move canonical })
 }
 
 priv fn typed_custom(syntax: str, text: str) -> Option<Val> {
@@ -110,6 +113,25 @@ priv fn typed_custom(syntax: str, text: str) -> Option<Val> {
             } else if !full.ends_with("+") { break }
         }
     }
+    .None
+}
+
+/// `text` with a unit on each bare zero that `syntax` reads as a length, or nothing when there is none.
+/// The other values mean the same before and after they are computed: without its unit, `calc(1px + 0)` is no length.
+priv fn zero_lengths(syntax: str, text: str) -> Option<str> {
+    if !text.contains("0") || !syntax.contains("<length") { return .None }
+    let s = tokenize(text)
+    let z = end_of(s)
+    let i: u32 = 0
+    while i < z && !(s.toks[i].kind is .Num && s.toks[i].num == 0.0) { i = skip_one(s,i,z) }
+    if i >= z { return .None }
+    let out = val_text(typed_custom(syntax,text)?)
+    if out == text { .None } else { .Some(move out) }
+}
+
+priv fn registered_zeros(regs: Vec<Registration>, name: str, text: str) -> Option<str> {
+    if !text.contains("0") { return .None }
+    for reg in regs { if reg.name == name { return zero_lengths(reg.syntax,text) } }
     .None
 }
 

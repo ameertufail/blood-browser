@@ -139,7 +139,7 @@ priv fn declared_value(st: Styles, id: u32, p: u16, v: Val, u: Units) -> Val {
 priv struct Stop { offset: f64, frame: u64, composite: u8, v: Val, neutral: bool = false }
 
 /// The longhands of a frame's declaration for this element, with `var()` put in.
-priv fn frame_fields(d: dom.Document, n: base.NodeId, st: Styles, id: u32, x: Decl) -> Vec<Field> {
+priv fn frame_fields(e: Engine, d: dom.Document, n: base.NodeId, st: Styles, id: u32, x: Decl) -> Vec<Field> {
     let t = st.texts[st.pool[id].text]
     if x.v is .Raw(raw) {
         let owner = if st.resolved[id].var_source == NO_STYLE { id } else { st.resolved[id].var_source }
@@ -147,7 +147,7 @@ priv fn frame_fields(d: dom.Document, n: base.NodeId, st: Styles, id: u32, x: De
         let one = parse_property(name, raw)
         if move one is .Some(decl) {
             let saw = false
-            let all = if decl.dynamic { dynamic_fields(d, n, decl, Bindings { st,source:st.resolved[owner].var_parent,base:st.resolved[owner].vars }, st.resolved[owner].tainted, mut saw) } else { decl.fields.clone() }
+            let all = if decl.dynamic { dynamic_fields(d, n, decl, Bindings { st,source:st.resolved[owner].var_parent,base:st.resolved[owner].vars,regs:e.registrations }, st.resolved[owner].tainted, mut saw) } else { decl.fields.clone() }
             all.retain { f => f.id == x.id }
             for f in mut all { f.id = physical(f.id, t.direction is .Rtl, t.writing_mode); f.v = settled(f.id, f.v) }
             return move all
@@ -177,7 +177,7 @@ priv fn sampled(e: Engine, d: dom.Document, n: base.NodeId, st: Styles, id: u32,
                     custom.push_entry(x.name.clone(), (f.offset, val_text(x.v)))
                     continue
                 }
-                for field in frame_fields(d, n, st, id, x) {
+                for field in frame_fields(e, d, n, st, id, x) {
                     if field.id == 0 || field.id >= N_LONG || !can_animate(field.id) { continue }
                     let v = declared_value(st, id, field.id, field.v, u)
                     if !order.contains(field.id) { order.push(field.id) }
@@ -474,7 +474,7 @@ pub fn settled_decls(e: Engine, d: dom.Document, n: base.NodeId, st: Styles, id:
     let out = Decls {}
     for x in decls.items {
         if x.id == 0 { out.items.push(x.clone()); continue }
-        for f in frame_fields(d, n, st, id, x) { out.items.push(Decl { id: f.id, v: declared_value(st, id, f.id, f.v, u) }) }
+        for f in frame_fields(e, d, n, st, id, x) { out.items.push(Decl { id: f.id, v: declared_value(st, id, f.id, f.v, u) }) }
     }
     out
 }
