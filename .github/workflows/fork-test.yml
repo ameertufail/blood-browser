@@ -1,0 +1,48 @@
+name: Fork test
+# Only on test branches of this fork. Same steps as "PR tests" of the project.
+on:
+  push:
+    branches: ['test-*']
+permissions:
+  contents: read
+concurrency:
+  group: fork-test-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    name: ${{ matrix.kind }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: check
+            command: blood check
+          - kind: quick
+            command: blood test pkg/engine/web -k 'input:'
+          - kind: unit
+            command: BLOOD_TEST_COHORT=1 BLOOD_TEST_VM=1 blood test --all-reaching
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: packaging/ci/provision-compiler-memory.sh
+      - name: Install compiler dependencies and Blood
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld fonts-liberation >/dev/null
+          ./install.sh toolchain
+      - name: Run
+        shell: bash
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.blood/bin:$PATH"
+          ${{ matrix.command }} 2>&1 | tee result.txt | tail -200
+      - name: Show failures as notes
+        if: failure()
+        shell: bash
+        run: |
+          grep -E -B1 -A1 '^refused|fail cases|rejected|^error|^ *-->' result.txt | cut -c1-300 | head -9 | while IFS= read -r l; do echo "::error::$l"; done
+          tail -1 result.txt | cut -c1-300 | sed 's/^/::error::LAST /'
