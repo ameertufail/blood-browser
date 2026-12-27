@@ -175,6 +175,26 @@ priv fn html_units(s: str) -> u32 {
     std.num.min(len, 0xffffffff).to_u32()
 }
 
+/// The start of `s` that takes at most `room` UTF-16 units. A character of two units is never split, but a
+/// cluster of several characters is.
+priv fn units_cut(s: str, room: u64) -> str {
+    let used: u64 = 0
+    let bytes: u64 = 0
+    for c in s.chars() {
+        used += if c > 65535 { 2 } else { 1 }
+        if used > room { return base.own(s[..bytes]) }
+        bytes += if c < 128 { 1 } else if c < 2048 { 2 } else if c < 65536 { 3 } else { 4 }
+    }
+    base.own(s)
+}
+
+/// How many UTF-16 units a person may put into a control, `None` without a limit. A number has none.
+priv fn field_limit(d: dom.Document, n: base.NodeId) -> Option<u64> {
+    if html_tag(d, n) != "textarea" && !(input_type(d, n) is "text" | "search" | "tel" | "password" | "url" | "email") { return .None }
+    let max = web.bind.integer(ha(d, n, "maxlength")) ?? -1
+    if max < 0 { .None } else { .Some(max.to_u64()) }
+}
+
 priv fn field_set(mut h: Host, n: base.NodeId, move v: str, changed: bool) {
     let i = field_ix(mut h, n)
     if changed {

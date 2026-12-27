@@ -178,6 +178,74 @@ test "input: canceling textInput stops inserted text" {
     assert p.evaluate("document.querySelector('#x').value")? == "\"\""
 }
 
+test "input: a text is cut at a number of UTF-16 units, never inside a character" {
+    assert units_cut("abcdef", 3) == "abc"
+    assert units_cut("abc", 3) == "abc"
+    assert units_cut("abc", 0) == ""
+    assert units_cut("", 2) == ""
+    assert units_cut("éü€x", 3) == "éü€"
+    assert units_cut("ab🙂c", 3) == "ab"
+    assert units_cut("ab🙂c", 4) == "ab🙂"
+    assert units_cut("🙂", 1) == ""
+    assert units_cut("a\nb\nc", 4) == "a\nb\n"
+    assert units_cut("e\u{301}", 1) == "e"
+}
+
+test "input: maxlength cuts inserted text to what still fits" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    html_fixture(mut rt, "<input id=x maxlength=3><input id=m maxlength=5 value=abcde><textarea id=t maxlength=4></textarea><input id=n type=number maxlength=3>")
+    check_html(mut rt, "var log=[]; document.addEventListener('input',e=>log.push(e.data+'>'+e.target.value)); x.focus(); true")?
+    user_text(mut rt, "abcdef")
+    check_html(mut rt, "x.value==='abc' && x.selectionStart===3 && log.join()==='abc>abc'")?
+    user_text(mut rt, "Z")
+    check_html(mut rt, "x.value==='abc' && log.length===1")?
+    check_html(mut rt, "x.select(); true")?
+    user_text(mut rt, "ab🙂")
+    check_html(mut rt, "x.value==='ab' && log[1]==='ab>ab'")?
+    check_html(mut rt, "m.focus(); m.setSelectionRange(1,3); true")?
+    user_text(mut rt, "WXYZ")
+    check_html(mut rt, "m.value==='aWXde' && m.selectionStart===3 && log[2]==='WX>aWXde'")?
+    check_html(mut rt, "t.focus(); true")?
+    user_text(mut rt, "a\r\nb\r\nc")
+    check_html(mut rt, r"t.value==='a\nb\n' && t.selectionStart===4")?
+    check_html(mut rt, "n.focus(); true")?
+    user_text(mut rt, "123456")
+    check_html(mut rt, "n.value==='123456' && !n.validity.tooLong")?
+}
+
+test "input: a value longer than maxlength from a script stays, and nothing fits behind it" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    html_fixture(mut rt, "<input id=x maxlength=3>")
+    check_html(mut rt, "var log=[]; document.addEventListener('input',e=>log.push(e.data+'>'+e.target.value)); x.focus(); x.value='abcdef'; x.value==='abcdef'")?
+    user_text(mut rt, "Z")
+    check_html(mut rt, "x.value==='abcdef' && log.length===0")?
+    // What is selected goes all the same.
+    check_html(mut rt, "x.setSelectionRange(5,6); true")?
+    user_text(mut rt, "Z")
+    check_html(mut rt, "x.value==='abcde' && log.join()==='>abcde'")?
+    check_html(mut rt, "x.setSelectionRange(2,5); true")?
+    user_text(mut rt, "XYZ")
+    check_html(mut rt, "x.value==='abX' && log[1]==='X>abX'")?
+}
+
+test "input: maxlength cuts pasted text, and Enter in a full textarea changes nothing" {
+    let p = input_page("<input id=x maxlength=3><textarea id=t maxlength=3>abc</textarea>")?
+    defer p.close()
+    let _ = p.evaluate("var log=[];document.addEventListener('input',e=>log.push(e.inputType+':'+e.data));x.focus()")?
+    insert_text(mut p, "abcdef")
+    assert p.evaluate("x.value+' '+log")? == "\"abc insertText:abc\""
+    p.press("Control+a")?
+    p.press("Control+c")?
+    let _ = p.evaluate("log=[];x.value='z'")?
+    p.press("Control+v")?
+    assert p.evaluate("x.value+' '+log")? == "\"zab insertFromPaste:ab\""
+    let _ = p.evaluate("log=[];t.focus();t.setSelectionRange(3,3)")?
+    p.press("Enter")?
+    assert p.evaluate("t.value+log.length")? == "\"abc0\""
+}
+
 test "input: a key in an editable element fires a cancelable textInput" {
     let p = input_page("<div id=x contenteditable></div>")?
     defer p.close()
