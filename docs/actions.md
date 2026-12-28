@@ -194,6 +194,14 @@ blood-browser eval https://example.test/a --html '<p>First</p>' --cookie-jar dem
 blood-browser eval https://example.test/b --html '<p>Second</p>' --cookie-jar demo.jar --script 'document.cookie'
 ```
 
+## Pages that go to a file
+
+A script, a refresh, a link or a form can send a page to a download, or to an
+address that answers with status 204 or 205. As in Chrome, the page stays, the
+remaining actions run on it, and the note `stayed on the page: …` in `notes`
+says where it didn't go. Nothing is saved. Opening such an address yourself is
+still an error for a download.
+
 ## Pages that never settle
 
 `--settle-ms N` (service JSON: `"settle_ms": N`) defaults to **5000 ms**.

@@ -138,6 +138,19 @@ priv fn document_mime(head: net.Head) -> (str, str) {
     (move kind, move charset)
 }
 
+/// Whether the server wants its answer saved, not shown.
+priv fn is_attachment(head: net.Head) -> bool {
+    let field: view str = header(head, "content-disposition")
+    std.text.eq_ignore_ascii_case(field[..field.find(";") ?? field.len()].trim(), "attachment")
+}
+
+/// Whether a page stays where it is when a navigation gets this answer: a download, or one without content.
+pub fn keeps_page(head: net.Head) -> bool {
+    if head.status == 204 || head.status == 205 || is_attachment(head) { return true }
+    let (kind, _) = document_mime(head)
+    !kind.is_empty() && shape_of(kind).is_none()
+}
+
 priv fn on_head(mut h: Host, id: u64, move head: net.Head) {
     let is_doc = false
     if h.loads.get_view(id) is .Some(p) { is_doc = p.what is .Document }
@@ -165,8 +178,7 @@ priv fn on_head(mut h: Host, id: u64, move head: net.Head) {
     let doc = h.at
     let url = h.doc.url.clone()
     journal_address(mut h, doc, url)
-    let attached = std.text.eq_ignore_ascii_case(header(head, "content-disposition").trim(), "attachment")
-        || lower(header(head, "content-disposition")).starts_with("attachment;")
+    let attached = is_attachment(head)
     // A policy list falls back to its last understood directive.
     for field in head.headers {
         if field.name != "referrer-policy" { continue }
