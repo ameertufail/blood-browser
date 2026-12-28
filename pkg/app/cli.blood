@@ -97,6 +97,7 @@ priv fn page_spec() -> cli.Spec {
     option(mut s, "clock-ms", "", "The date pages see, in Unix milliseconds, for repeatable runs")
     option(mut s, "seed", "", "Text that fixes Math.random, for repeatable runs")
     option(mut s, "timezone", "", "Time zone for Date and Intl: UTC or numeric offsets always work; named IANA zones need host zoneinfo")
+    flag(mut s, "console", "Print the page's console and uncaught errors on stderr; with --json, also add them to the result")
     flag(mut s, "json", "JSON envelope with data, content or base64")
     flag(mut s, "timings", "Include stage timings in JSON")
     cli.with_after_help(move s, EXIT_HELP)
@@ -191,6 +192,7 @@ priv fn batch(what: What, m: cli.Matches) -> Batch needs { std.sys.Fs, std.sys.S
     r.job.links = !has(m, "no-links")
     r.job.images = !has(m, "no-images")
     r.job.scripts = !has(m, "no-javascript")
+    r.job.console = has(m, "console")
     let urls: Vec<str> = []
     let operands = values(m, "url")
     if operands.len() >= 2 {
@@ -241,6 +243,7 @@ priv fn emit(b: Batch, n: u64, move o: Output) -> u8 needs { std.sys.Host, std.o
         let pending = pending_request_note(o.pending_requests)
         if pending != "" { std.sys.Stdio.eprintln("blood-browser: $pending") }
     }
+    if b.job.console { print_console(o, n) }
     if code != 0 {
         std.sys.Stdio.eprintln("blood-browser: page $n: ${fail_code(o.fail)}: ${o.message}${address_note(asked)}")
         if !b.json { return code }
@@ -248,6 +251,7 @@ priv fn emit(b: Batch, n: u64, move o: Output) -> u8 needs { std.sys.Host, std.o
     let data = if !o.ok() { std.bytes.Bytes.into_vec(failed_json(o, "$n", asked)) }
         else if b.json { std.bytes.Bytes.into_vec(output_json(o, "$n", asked)) }
         else { std.mem.take(mut o.body) }
+    if b.job.console && b.json { add_console(mut data, o) }
     if b.output == "-" {
         std.sys.Stdio.write_out(data)?
     } else {
@@ -406,7 +410,7 @@ priv fn run_batch(b: Batch, entered: u64) -> u8 needs { std.sys.Host, std.tasks.
             // Discard a late result even if encoding finished successfully.
             let deadline = std.perf.now_ns() + job.timeout_ms * 1_000_000
             let out = render(job)
-            if std.perf.now_ns() >= deadline { out = Output.failed(.Timeout, "page deadline exceeded") }
+            if std.perf.now_ns() >= deadline { out.refuse(.Timeout, "page deadline exceeded") }
             code = std.num.max(code, emit(b, i + 1, move out)?)
         }
         return code

@@ -84,6 +84,10 @@ priv fn run_job(job: Job, timezone: str, move io: net.Handle, mut cache: web.Wor
     let pending = web.pending_script_requests(page.host)
     out.pending_requests = pending
     if pending > 0 { out.notes.push(pending_request_note(pending)) }
+    if job.console {
+        out.console = .Some(std.mem.take(mut page.host.platform.output))
+        out.console_left = page.host.platform.console_left
+    }
     if job.timings {
         for entry in page.host.clock.turns { out.timings.push(Timing { stage: entry.0.clone(), us: entry.1 }) }
         for i in 0..page.host.clock.names.len() {
@@ -164,7 +168,7 @@ priv fn page_options(job: Job) -> web.PageOptions {
         width: size.w, height: size.h, scale: if job.what is .Pdf { 1.0 } else { job.scale.to_f32() }
         dark: job.dark, lcd_text: job.lcd_text, reduced_motion: job.reduced_motion, print: job.print_media || job.what is .Pdf, scripts: job.scripts
         observe_wait: !job.actions.is_empty() || job.advance_ms != 0 || job.delay_ms != 0 || !job.wait_function.is_empty() || !job.wait_selector.is_empty()
-        settle_ms: job.settle_ms, timings: job.timings, visuals: shot || probing, load_lazy: job.full_page || job.clip.is_some() || !job.selector.is_empty() || !job.actions.is_empty() || job.what is .Pdf, styles: job.scripts || !(job.what is .Html | .Metadata)
+        settle_ms: job.settle_ms, console: job.console, timings: job.timings, visuals: shot || probing, load_lazy: job.full_page || job.clip.is_some() || !job.selector.is_empty() || !job.actions.is_empty() || job.what is .Pdf, styles: job.scripts || !(job.what is .Html | .Metadata)
     }
 }
 

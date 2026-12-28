@@ -10,6 +10,9 @@ priv fn as_output(end: End) -> Output {
     }
 }
 
+/// For `--console`: a page's own process gives up at the deadline too, and then needs a moment to say what happened.
+priv const CONSOLE_GRACE: u64 = 2_000_000_000
+
 priv enum BatchStep { Print(Finished), GiveUp, Wait }
 
 /// What to do after page `done`. Results that are in come before giving up: once every slot is empty,
@@ -40,6 +43,7 @@ priv fn many(b: Batch) -> u8 needs { std.sys.Host, std.os.Libc, std.sys.ProcSys,
             let job = b.job.clone()
             job.url = b.urls[next].clone()
             next += 1
+            if job.console { p.workers[slot].grace = CONSOLE_GRACE }
             p.give(mut poller, slot, next, job.encode(), std.perf.now_ns() + job.timeout_ms * 1_000_000)
         }
         match move batch_step(mut p, done) {

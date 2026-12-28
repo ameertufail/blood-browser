@@ -174,7 +174,7 @@ priv fn report_at(mut rt: js.Runtime, seen: js.Value, source: u32, move loc: Opt
         let init = ErrorEventInit { base: EventInit { cancelable: true }, message: "Script error.", error: js.NULL }
         let h = ErrorEvent_new(mut rt, "error", init)
         rt.host.slots.event.at[h.ix].only = world_number(rt)
-        if dispatch_event(mut rt, global, h, true) { rt.host.note("Script error."); tools_exception(mut rt, v, false) }
+        if dispatch_event(mut rt, global, h, true) { rt.host.note("Script error."); tools_exception(mut rt, v, false); console_exception(mut rt, v, false, .None) }
         return
     }
     let text = if v.is_object() && !rt.terminated { preview(mut rt, v, 0) } else { rt.describe(v) }
@@ -196,6 +196,7 @@ priv fn report_at(mut rt: js.Runtime, seen: js.Value, source: u32, move loc: Opt
         // Where a script doesn't parse isn't in the error itself.
         rt.host.note(if rt.thrown == v && text.starts_with("SyntaxError") { "$text at $filename:$line:$col" } else { text })
         tools_exception(mut rt, v, false)
+        if rt.host.o.console { console_exception(mut rt, v, false, .Some((filename.clone(), line, col))) }
     }
 }
 
@@ -229,6 +230,7 @@ priv fn notify_rejections(mut rt: js.Runtime) {
         if dispatch_event(mut rt, target, h, true) {
             note_rejection(mut rt, init.reason)
             tools_exception(mut rt, init.reason, true)
+            console_exception(mut rt, init.reason, true, .None)
         }
         // Keep no strong references to outstanding promises. The promise's
         // handled flag distinguishes notified (false) from new (undefined).

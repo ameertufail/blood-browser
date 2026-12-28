@@ -160,7 +160,8 @@ pub fn worker_main(args: Vec<str>) -> u8 needs { std.sys.Host, std.tasks.Tasks, 
             render_worker(job, mut fonts)
         } catch { std.Malformed { .. } | BadFrame {} => Output.failed(.BadJob, "the job didn't decode") }
         if out.body.len() > max_output {
-            out = Output.failed(.TooLarge, "the result is ${out.body.len()} bytes, over the limit of $max_output")
+            let why = "the result is ${out.body.len()} bytes, over the limit of $max_output"
+            out.refuse(.TooLarge, why)
         }
         if !write_answer(out) { return 0 }
     }
@@ -192,7 +193,8 @@ priv fn page_loop(move pipe:net.Handle,max_output:u64,scripts:bool,replay:bool,t
                 move o
             } else { Output.failed(.BadJob, "the job didn't decode") }
             if out.body.len() > max_output {
-                out = Output.failed(.TooLarge, "the result is ${out.body.len()} bytes, over the limit of $max_output")
+                let why = "the result is ${out.body.len()} bytes, over the limit of $max_output"
+                out.refuse(.TooLarge, why)
             }
             if !write_answer(out) { break }
         }

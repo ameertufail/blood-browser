@@ -67,6 +67,8 @@ pub struct PageOptions {
     /// Load `loading=lazy` images wherever they are, for a picture of the whole page.
     pub load_lazy: bool = false
     pub timings: bool = false
+    /// Note where each console line was written, add uncaught errors, and keep what `console.clear` would drop.
+    pub console: bool = false
     pub layout_mode: LayoutMode = .Batch
     /// Test probes only: compare with a cold solve, record one row per pass.
     pub check_layout: bool = false
