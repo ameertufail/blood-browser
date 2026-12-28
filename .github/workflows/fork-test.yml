@@ -1,0 +1,65 @@
+name: Fork test
+# The twelve features together. Starts only on a push to test-features.
+on:
+  push:
+    branches: ['test-features-unit']
+permissions:
+  contents: read
+concurrency:
+  group: fork-features-unit
+  cancel-in-progress: true
+jobs:
+  own:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: packaging/ci/provision-compiler-memory.sh
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld fonts-liberation binutils >/dev/null
+          ./install.sh toolchain
+      - name: Own tests
+        shell: bash
+        run: |
+          set +e
+          export PATH="$HOME/.blood/bin:$PATH" BLOOD_TEST_VM=1
+          say() { printf '::warning::%s %s\n' "$1" "$(cut -c1-330 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}')"; }
+          for f in pkg/app/agent_tests.blood pkg/app/api_tests.blood pkg/app/cli_console_tests.blood pkg/app/cli_files_tests.blood pkg/app/cli_retry_tests.blood pkg/app/cli_suggest_tests.blood pkg/app/cli_tests.blood pkg/app/failed_page_tests.blood pkg/app/job_tests.blood pkg/app/pool_tests.blood pkg/app/reference_tests.blood pkg/app/render_tests.blood pkg/app/serve_tests.blood pkg/app/tools_dialog_tests.blood pkg/app/tools_states_tests.blood pkg/engine/web/input_fill_tests.blood pkg/engine/web/tool_answer_tests.blood pkg/netio/policy_tests.blood; do
+            s=$(date +%s); timeout -k 10 4m blood test "$f" --timeout 45 > o.txt 2>&1; c=$?
+            echo "::group::$f $c"; tail -120 o.txt; echo "::endgroup::"
+            echo "$c $(($(date +%s)-s))s $(basename "$f") $(tail -1 o.txt | cut -c1-120)" >> sum.txt
+            if [ $c != 0 ]; then { echo "$f"; grep -iE -B1 -A7 'fail|timed? ?out|exceeded|panic|refused' o.txt | head -30; } | say "BAD $c"; fi
+          done
+          say SUMMARY < sum.txt
+  all:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: packaging/ci/provision-compiler-memory.sh
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld fonts-liberation binutils >/dev/null
+          ./install.sh toolchain
+      - name: All tests
+        shell: bash
+        run: |
+          set +e
+          export PATH="$HOME/.blood/bin:$PATH"
+          ( while sleep 10; do echo "$(date +%T) $(free -m | awk '/^Mem/{print $3} /^Swap/{print "swap " $3}' | tr '\n' ' ') $(ps -eo rss,etimes,args --sort=-rss | sed -n 2p | cut -c1-200)"; done > mem.txt ) & W=$!
+          sudo -E systemd-run --scope -q --uid="$(id -u)" --gid="$(id -g)" -p MemoryMax=13G -p MemorySwapMax=10G \
+            env PATH="$PATH" HOME="$HOME" BLOOD_TEST_COHORT=1 BLOOD_TEST_VM=1 timeout -k 20 32m blood test --all-reaching --timeout 60 > all.txt 2>&1
+          code=$?
+          kill $W; tail -150 all.txt; tail -40 mem.txt
+          say() { printf '::warning::%s %s\n' "$1" "$(cut -c1-330 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}')"; }
+          grep -iE -B2 -A6 'fail cases|^fail|timed? ?out|exceeded|panic|assert' all.txt | head -45 | say "ALL $code"
+          tail -8 all.txt | say "END $code"
+          { sort -k2 -n mem.txt | tail -1; tail -3 mem.txt; } | say MEMORY
+          exit $code
