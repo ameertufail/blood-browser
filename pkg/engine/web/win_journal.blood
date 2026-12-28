@@ -515,6 +515,14 @@ pub fn Host.cached_loader(h: Host) -> str {
     ""
 }
 
+/// The current document stays after all: a step back or forward that was to replace it is undone.
+priv fn journal_stay(mut h: Host) {
+    if !(h.view.arrival is .Traverse) { return }
+    let j = take_journal(mut h, h.at)
+    if j.previous <= j.steps.len() { j.at = j.previous }
+    put_journal(mut h, h.at, move j)
+}
+
 priv fn mark_cached(mut h: Host, loader: str) {
     let j = take_journal(mut h, 0)
     let target = j.at

@@ -34,6 +34,12 @@ const HANDLER = `onload="this.onload=null;this.rel='stylesheet'"`, LATE = [
 const KINDS = Buffer.from(`<!doctype html><meta charset=windows-1250><script src=/u.js?1 charset=utf-8></script><script src=/u.js?2></script><script src=/u.js?3 charset=nonsense></script>
 <script>new MutationObserver((l) => l.forEach((m) => m.addedNodes.forEach((n) => { if (n.id === 'off') n.type = 'text/later'; }))).observe(document, { childList: true, subtree: true })</script>
 <script id=off>r.push('ran')</script><script>r.push('end')</script>`, 'latin1');
+// Pages that go to a file: they stay, as the file is for the disk.
+const STAY = [
+  `<h1>Thank you</h1><script>setTimeout(() => document.body.append('later'), 60); location.href = '/zip'</script>`,
+  `<h1>Thank you</h1><meta http-equiv=refresh content='0;url=/zip'>later`,
+  `<h1>Thank you</h1><script>onload = () => { document.body.append('later'); location.href = '/empty' }</script>`,
+  `<h1>Thank you</h1><a href='/zip'>Get it</a><script>document.querySelector('a').onclick = () => setTimeout(() => { window.done = 'later' }, 30)</script>`];
 const server = http.createServer((req, res) => {
   const send = (code, type, body, more = {}) => { res.writeHead(code, { 'content-type': type, ...more }); res.end(body); };
   if (req.url === '/start') send(302, 'text/plain', '', { location: '/dir/page.html' });
@@ -44,6 +50,9 @@ const server = http.createServer((req, res) => {
   else if (req.url === '/kinds') send(200, 'text/html', KINDS);
   else if (req.url.startsWith('/u.js')) send(200, 'text/javascript', 'window.r=(window.r||[]).concat("\u0161".length)');
   else if (req.url.startsWith('/late')) send(200, 'text/html', LATE[req.url.slice(5)]);
+  else if (req.url === '/zip') setTimeout(() => send(200, 'application/zip', 'PK'), 150);
+  else if (req.url === '/empty') { res.writeHead(204); res.end(); }
+  else if (req.url.startsWith('/stay')) send(200, 'text/html', STAY[req.url.slice(5)]);
   else if (req.url === '/hung') send(200, 'text/html', `<!doctype html><script src=/never.js></script><h1>Content</h1><script>document.body.append('ran')</script><p>end</p>`);
   else if (req.url === '/never.js') setTimeout(() => send(200, 'text/javascript', ''), 15000).unref();
   else if (req.url === '/slow.css') setTimeout(() => send(200, 'text/css', 'body{background:rgb(1,2,3)}'), 400);
@@ -128,6 +137,13 @@ if (process.argv.includes('--js')) {
 check('js: a text page wraps its lines whatever policy came with it', (await run('eval', `${base}/text`, '--script', 'getComputedStyle(document.querySelector("pre")).whiteSpace+(document.documentElement.scrollWidth<=innerWidth)')).out.toString().trim() === '"pre-wraptrue"');
   check('js: the character set of a script, and one that an observer switches off', (await run('eval', `${base}/kinds`, '--script', 'r.join()')).out.toString().trim() === '"1,2,2,end"');
     check('js: when time is up the rest of the document is still read, without its scripts', h.includes('Content') && h.includes('end') && !h.includes('ran'), h);
+  for (let i = 0; i < STAY.length; i++) {
+    const actions = i === 3 ? ['--actions', '[{"click":"a"},{"delay_ms":100},{"evaluate":"document.body.append(window.done)"}]'] : [];
+    const r = await run('text', `${base}/stay${i}`, ...actions), t = r.out.toString();
+    check(`js: a page that goes to a file stays and goes on, ${i + 1}`, r.code === 0 && t.includes('Thank you') && t.includes('later'), r.out + r.err);
+  }
+  const zip = await run('text', `${base}/zip`);
+  check('js: a file has no page of its own', zip.code === 6 && zip.err.includes("application/zip can't be shown as a page"), zip.code + zip.err);
   for (let i = 0; i < LATE.length; i++) {
     const r = await run('eval', `${base}/late${i}`, '--script', 'getComputedStyle(document.body).backgroundColor');
     check(`js: a style applied by its preload's load event, ${i + 1}`, r.out.toString().trim() === '"rgb(1, 2, 3)"', r.out + r.err);

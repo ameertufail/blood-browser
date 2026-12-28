@@ -8,6 +8,8 @@ priv fn pending_navigation(mut p: Page) -> bool {
     // alone must not strand the page on an intermediate document.
     if p.host.tools.out is .Some(_) { return false }
     let target: Option<(str, Option<str>)> = .None
+    // A refresh that is asked for beside another navigation has its turn if that one comes to nothing.
+    let later = p.host.view.refresh.clone()
     let ix = p.host.view.scripts.realm
     if ix < p.runtimes.len_linear() { target = std.mem.take(mut p.runtimes[ix].host.events.navigation) }
     let form = if p.host.html_api.nav_doc == p.host.at { std.mem.take(mut p.host.html_api.navigation) } else { Option<net.Request>.None }
@@ -18,6 +20,7 @@ priv fn pending_navigation(mut p: Page) -> bool {
         // one. A script that keeps reloading still hits MAX_REFRESHES.
         if p.host.view.refresh is .Some(r) && r.0 <= REFRESH_SECONDS && (r.0 == 0.0 || r.1 != p.host.doc.url) {
             target = .Some((r.1.clone(), .None))
+            later = .None
         }
     }
     let .Some(nav) = target else { return false }
@@ -35,6 +38,17 @@ priv fn pending_navigation(mut p: Page) -> bool {
     if !(p.host.view.arrival is .Traverse) { journal_scroll(mut p.host) }
     let _ = p.may_leave(here)
     let from = p.host.doc.url.clone()
+    if form.is_none() && nav.1 is .Some(body) {
+        let header = net.Header { name: "Content-Type", value: "application/x-www-form-urlencoded" }
+        form = .Some(net.Request { url: nav.0.clone(), dest: .Document, mode: .Navigate, method: "POST",
+            headers: [header], body: std.bytes.of_str(body), stream: true, referrer: from.clone() })
+    }
+    if !frame && p.host.window_of(p.host.at) == 0 && answers_first(p.host, nav.0) {
+        p.hops += 1
+        let req = if move form is .Some(r) { move r } else { net.Request { url: nav.0.clone(), mode: .Navigate, stream: true, referrer: from.clone() } }
+        req.dest = .Document
+        return leave_window(mut p, move req, from, later)
+    }
     if frame {
         replace_frame(mut p, if sent { 0 } else { hops + 1 }, nav.0)
     } else if p.host.window_of(p.host.at) != 0 {
@@ -50,15 +64,64 @@ priv fn pending_navigation(mut p: Page) -> bool {
         p.host.view.referrer = from.clone()
         req.dest = if frame { .Frame } else { .Document }
         let _ = p.host.request(move req, .Document)
-    } else if nav.1 is .Some(body) {
-        p.host.view.phase = .Requested
-        p.host.doc.url = nav.0.clone()
-        p.host.view.referrer = from.clone()
-        let header = net.Header { name: "Content-Type", value: "application/x-www-form-urlencoded" }
-        let _ = p.host.request(net.Request { url: nav.0.clone(), dest: if frame { .Frame } else { .Document }, mode: .Navigate, method: "POST",
-            headers: [header], body: std.bytes.of_str(body), stream: true, referrer: from }, .Document)
     } else { p.host.navigate(nav.0, from) }
     true
+}
+
+/// Whether the network answers for `url`. The loader makes blank pages itself and knows the blobs, and a
+/// service worker answers with a script, which can't run while the page waits for its response.
+priv fn answers_first(h: Host, url: str) -> bool {
+    !h.tools.outside && !url.is_empty() && !url.starts_with("about:") && !url.starts_with("blob:") && scope_match(h, url, true) == NO_SLOT
+}
+
+/// Send the main window to what `req` asks for. As in the control loop, the old document stays until the
+/// response is here, and for good if that is a download or has no content. False when it stays.
+priv fn leave_window(mut p: Page, move req: net.Request, from: str, later: Option<(f64, str)>) -> bool {
+    let url = req.url.clone()
+    p.host.clock.start()
+    let start_ns = now()
+    let id = p.host.start_control_navigation(move req)
+    // Without an I/O thread only what is in the backlog can come.
+    let until: u64 = 0
+    if p.host.io.waker is .Some(_) {
+        until = std.num.min(p.host.deadline, deadline_in(30_000))
+        if p.host.settle_until != 0 { until = std.num.min(until, p.host.settle_until) }
+    }
+    let first = xhr_next(mut p.host, id.raw, until)
+    if first is .Some(e) && e is .Head { head, .. } && keeps_page(head) {
+        let empty = head.status == 204 || head.status == 205
+        p.host.io.cancel(id)
+        p.host.backlog.retain { e => event_id(e) != id.raw }
+        stay_here(mut p.host, later)
+        let short: str = url[..url.floor_char_boundary(200)]
+        p.host.note(if empty { "stayed on the page: $short has no content" } else { "stayed on the page: $short is a download" })
+        return false
+    }
+    restart_window(mut p, url)
+    p.host.view.phase = .Requested
+    p.host.doc.url = url.clone()
+    p.host.view.referrer = base.own(from)
+    p.host.timing_control_navigation(id.raw, net.Request { url: url.clone(), dest: .Document, mode: .Navigate }, start_ns)
+    p.host.loads.insert(id.raw, Pending { doc: p.host.at, what: .Document })
+    p.host.active += 1
+    // Nothing in time: the new document waits for it, as it would have from the start.
+    if move first is .Some(e) { p.host.on_event(move e) }
+    true
+}
+
+/// The navigation of the current document came to nothing: forget that there was one.
+priv fn stay_here(mut h: Host, later: Option<(f64, str)>) {
+    if later.is_none() {
+        journal_stay(mut h)
+        h.view.arrival = .Auto
+        h.carry = .None
+    }
+    h.view.refresh = later.clone()
+    // It was a request like others for whoever waits for quiet.
+    let t = now()
+    if h.active == 0 { h.quiet_since = t }
+    if h.active <= 2 { h.quiet_two_since = t }
+    h.scheduler.stir_wall = t
 }
 
 /// Put a new empty document in the frame of the current one, and enter it.
