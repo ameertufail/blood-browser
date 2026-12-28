@@ -1,0 +1,80 @@
+name: GitHub Action
+# Tests action.yml with the latest release, not with a build of the pull request.
+on:
+  pull_request:
+    paths:
+      - action.yml
+      - packaging/github-action.*
+      - install.sh
+      - install.ps1
+      - docs/GITHUB_ACTIONS.md
+      - .github/workflows/github-action.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: refused
+        name: Refuse a branch name as the version
+        continue-on-error: true
+        uses: ./
+        with:
+          version: main
+      - id: unserved
+        name: Refuse to serve on Windows
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        uses: ./
+        with:
+          serve: cdp
+      - name: Both were refused
+        shell: bash
+        env:
+          REFUSED: ${{ steps.refused.outcome }}
+          UNSERVED: ${{ steps.unserved.outcome }}
+        run: |
+          test "$REFUSED" = failure
+          if [[ "$RUNNER_OS" == Windows ]]; then test "$UNSERVED" = failure; fi
+          if command -v blood-browser; then exit 1; fi
+      - id: install
+        name: Install only
+        uses: ./
+      - name: The program is on PATH
+        shell: bash
+        env:
+          PROGRAM: ${{ steps.install.outputs.path }}
+          ENDPOINT: ${{ steps.install.outputs.endpoint }}
+        run: |
+          test -z "$ENDPOINT"
+          "$PROGRAM" version
+          test "$(blood-browser version)" = "$("$PROGRAM" version)"
+          blood-browser markdown --html '<h1>Tea</h1>' | grep '# Tea'
+      - id: serve
+        name: Install and serve
+        if: runner.os != 'Windows'
+        uses: ./
+        with:
+          serve: cdp
+      - name: Run the Playwright example from the docs
+        if: runner.os != 'Windows'
+        shell: bash
+        working-directory: tests/cdp
+        env:
+          BROWSER_ENDPOINT: ${{ steps.serve.outputs.endpoint }}
+        run: |
+          [[ "$BROWSER_ENDPOINT" == http://127.0.0.1:* ]]
+          npm ci --ignore-scripts --no-audit --no-fund
+          awk '/^```js$/ { on = 1; next } /^```$/ { on = 0 } on' ../../docs/GITHUB_ACTIONS.md >example.mjs
+          node example.mjs | grep -x Saved

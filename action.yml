@@ -1,0 +1,34 @@
+name: Blood Browser
+description: Install a released Blood Browser, put it on PATH and optionally start its DevTools server.
+inputs:
+  version:
+    description: A release tag such as v0.1.12, or latest
+    default: latest
+  serve:
+    description: none, or cdp to start a DevTools server on the loopback address (Linux and macOS)
+    default: none
+outputs:
+  path:
+    description: The full path of the program
+    value: ${{ steps.unix.outputs.path || steps.windows.outputs.path }}
+  endpoint:
+    description: With serve cdp, the address for connectOverCDP, such as http://127.0.0.1:41873
+    value: ${{ steps.unix.outputs.endpoint }}
+runs:
+  using: composite
+  steps:
+    # Inputs reach the scripts only as environment variables, never as part of their text.
+    - id: unix
+      if: runner.os != 'Windows'
+      shell: sh
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_SERVE: ${{ inputs.serve }}
+      run: sh "$GITHUB_ACTION_PATH/packaging/github-action.sh"
+    - id: windows
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_SERVE: ${{ inputs.serve }}
+      run: '& "$env:GITHUB_ACTION_PATH/packaging/github-action.ps1"'

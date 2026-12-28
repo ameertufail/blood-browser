@@ -2,6 +2,7 @@
 
 - [install.ps1](../install.ps1) installs or updates the [Windows CLI](../docs/WINDOWS.md) for the current user.
 - `../install.sh` installs the finished program, or builds it with `build`.
+- `../action.yml` with `github-action.sh` and `github-action.ps1`: the [GitHub Action](../docs/GITHUB_ACTIONS.md), which runs the two installers.
 - `../Dockerfile` and `../compose.yaml` use the finished program. `source.Dockerfile` compiles.
 - `docker-entrypoint.sh` starts the container: CDP and WebDriver, `api`, or any command.
 - `release.sh PROGRAM OUT_DIR` makes a release's files: the packed program, SHA256SUMS and NOTICES.txt. Build the program
