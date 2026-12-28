@@ -88,6 +88,13 @@ pub const F_MODAL: u32 = 0x100_0000
 pub const F_FULLSCREEN: u32 = 0x200_0000
 /// What puts an element in the top layer.
 pub const F_TOP: u32 = 0x380_0000
+/// `Document.control_states` bits: what CSS asks of a form control and its attributes don't show.
+pub const S_VALID: u8 = 1
+pub const S_INVALID: u8 = 2
+pub const S_IN_RANGE: u8 = 4
+pub const S_OUT_OF_RANGE: u8 = 8
+pub const S_PLACEHOLDER: u8 = 16
+
 /// On a document: `designMode` is on.
 pub const F_DESIGN_MODE: u32 = 0x800_0000
 pub const F_FORCE_ASYNC: u32 = 1024
@@ -117,6 +124,10 @@ priv fn changed_at(mut d: Document, node: base.NodeId, part: u32) {
     if d.places.len() > 0 && d.places[d.places.len() - 1] == (Place { node, part }) { return }
     d.places.push(Place { node, part })
 }
+
+/// Where a document was when its `control_states` were worked out.
+@derive(Copy)
+pub struct ControlsAt { pub version: u64 = 0, pub logged: u64 = 0 }
 
 pub struct Document {
     /// Modal dialogs and popovers paint in order of entry, not DOM order.
@@ -168,6 +179,14 @@ pub struct Document {
     pub registries: Map<u32, u32> = Map.new()
     /// Which customized built-in element a node is, by index, when no `is` attribute came with it or one did.
     pub is_names: Map<u32, base.Atom> = Map.new()
+    /// The form controls, forms and fieldsets of the page, and new ones that aren't in it yet. The engine moves
+    /// those that it finds outside of the page to `controls_away`, and `insert` brings them back.
+    pub controls: Vec<base.NodeId> = []
+    pub controls_away: Set<u32> = Set.new()
+    /// By node index: `S_` bits, kept up to date by the engine, which knows the current values.
+    /// A document that no engine has looked at has none, and selectors go by the attributes.
+    pub control_states: Map<u32, u8> = Map.new()
+    pub controls_at: ControlsAt = ControlsAt {}
     /// Source of the last selectedcontent clone, to avoid replacing children
     /// on unrelated mutations. The byte limit bounds script-driven expansion.
     pub has_selected_content: bool = false
@@ -195,7 +214,31 @@ pub fn Document.at(d: Document, n: base.NodeId) -> view Node { d.nodes[n.ix] }
 priv fn add(mut d: Document, move n: Node) -> base.NodeId {
     let id = base.NodeId { ix: d.nodes.len().to_u32() }
     d.nodes.push(move n)
+    if d.is_control(id) { d.controls.push(id) }
     id
+}
+
+/// A form control, a form or a fieldset.
+pub fn Document.is_control(d: Document, n: base.NodeId) -> bool {
+    let e: view Node = d.nodes[n.ix]
+    e.kind is .Element && (e.flags & F_FORM_ASSOCIATED != 0 || e.ns is .Html && (e.name == base.atom.INPUT || e.name == base.atom.BUTTON ||
+        e.name == base.atom.SELECT || e.name == base.atom.TEXTAREA || e.name == base.atom.FORM || e.name == base.atom.FIELDSET))
+}
+
+/// `top` came into the page: so did the controls in it, and in its shadow trees.
+priv fn bring_controls(mut d: Document, top: base.NodeId) {
+    let work: Vec<base.NodeId> = [top]
+    while (try work.pop()).ok() is .Some(tree) {
+        let n = tree
+        while n.is_some() {
+            if d.controls_away.contains(n.ix) {
+                let _ = d.controls_away.remove(n.ix)
+                d.controls.push(n)
+            }
+            if d.nodes[n.ix].shadow.is_some() { work.push(d.nodes[n.ix].shadow) }
+            n = d.next_in(n, tree)
+        }
+    }
 }
 
 /// A new HTML element with no parent. `name` is lower case.
@@ -300,6 +343,7 @@ pub fn Document.insert(mut d: Document, parent: base.NodeId, n: base.NodeId, bef
     d.shape += 1
     if d.nodes[n.ix].kind is .Element { d.elements += 1 }
     if d.log_mutations { d.changes.push(.Children { target: parent, added: [n], removed: [], prev, next: before }); changed_at(mut d, parent, PLACE_CHILDREN) }
+    if !d.controls_away.is_empty() && d.nodes[n.ix].kind is .Element && d.in_page(parent) { bring_controls(mut d, n) }
 }
 
 pub fn Document.append(mut d: Document, parent: base.NodeId, n: base.NodeId) { d.insert(parent, n, base.NO_NODE) }

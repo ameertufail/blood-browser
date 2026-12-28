@@ -1,0 +1,98 @@
+namespace web
+
+/// `V`, `I`, `r`, `o` and `p` for the five states that an element matches.
+priv const STATES: str = "S=e=>[':valid',':invalid',':in-range',':out-of-range',':placeholder-shown'].map((q,i)=>e.matches(q)?'VIrop'[i]:'').join('')||'-';0"
+
+test "control state: selectors agree with checkValidity after scripts change values" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, "<!doctype html><input id=a required placeholder=x><input id=b type=number max=10><input id=c pattern='[0-9]{6}' value=12><input id=d><form id=f><input id=g></form><textarea id=t required></textarea><select id=s required><option value=''>-<option>x</select>")
+    let _ = run(mut rt, STATES)
+    assert run(mut rt, "[a,b,c,d,f,g,t,s].map(S).join()") == "Ip,Vr,I,V,V,V,I,I"
+    assert run(mut rt, "a.value='1';b.value='50';t.value='z';s.value='x';d.setCustomValidity('no');[a,b,c,d,t,s].map(S).join()") == "V,Io,I,I,V,V"
+    assert run(mut rt, "[a,b,c,d,f,g,t,s].every(e=>e.matches(':valid')===e.checkValidity()&&e.matches(':invalid')!==e.checkValidity())") == "true"
+    assert run(mut rt, "a.value='';b.value='5';c.value='123456';d.setCustomValidity('');[a,b,c,d].map(S).join()") == "Ip,Vr,V,V"
+    assert run(mut rt, "a.required=false;b.max='4';c.pattern='x';s.selectedIndex=0;[a,b,c,s].map(S).join()") == "Vp,Io,I,I"
+    assert run(mut rt, "a.disabled=true;b.readOnly=true;c.type='hidden';[a,b,c].map(S).join()") == "p,-,-"
+    assert run(mut rt, "document.querySelectorAll(':invalid').length+' '+s.closest(':invalid').id") == "1 s"
+}
+
+test "control state: forms and fieldsets follow the controls in them" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, "<!doctype html><form id=f><fieldset id=o><fieldset id=i><input id=a required value=q></fieldset></fieldset></form><form id=g></form><input id=b required form=f><fieldset id=e></fieldset>")
+    let _ = run(mut rt, STATES)
+    assert run(mut rt, "[f,o,i,g,e,b].map(S).join()") == "I,V,V,V,V,I"
+    assert run(mut rt, "b.setAttribute('form','g');[f,g].map(S).join()") == "V,I"
+    assert run(mut rt, "b.removeAttribute('form');a.value='';[f,o,i,g].map(S).join()") == "I,I,I,V"
+    assert run(mut rt, "f.reset();[f,o,i,a].map(S).join()") == "V,V,V,V"
+    assert run(mut rt, "e.append(b);[f,e].map(S).join()") == "V,I"
+    assert run(mut rt, "f.append(e);[f,e].map(S).join()") == "I,I"
+    // A disabled control is barred, and the fieldset that disables it is valid.
+    assert run(mut rt, "e.disabled=true;[f,e,b].map(S).join()") == "V,V,-"
+    assert run(mut rt, "e.disabled=false;b.remove();[f,e,b].map(S).join()") == "V,V,I"
+    assert run(mut rt, "e.setCustomValidity('x');S(e)") == "V"
+}
+
+test "control state: checkboxes, radio groups, clones and controls no one can validate" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, "<!doctype html><input id=c type=checkbox required><form id=f><input id=x type=radio name=a><input id=y type=radio name=a required><input id=z type=radio name=b></form><input id=w type=radio name=a checked><datalist><input id=l required></datalist><button id=k></button><button id=n type=button></button><input id=m type=image><input id=r type=reset><output id=u></output><input id=p type=file required>")
+    let _ = run(mut rt, STATES)
+    assert run(mut rt, "[c,f,x,y,z,w].map(S).join()") == "I,I,I,I,V,V"
+    assert run(mut rt, "c.checked=true;x.checked=true;[c,f,x,y].map(S).join()") == "V,V,V,V"
+    assert run(mut rt, "x.name='q';[f,x,y].map(S).join()") == "I,V,I"
+    assert run(mut rt, "[l,k,n,m,r,u,p].map(S).join()") == "-,V,-,-,-,-,I"
+    assert run(mut rt, "q=document.createElement('input');q.required=true;h=S(q);q.value='1';h+S(q)+S(q.cloneNode())+S(document.createElement('form'))") == "IVVV"
+}
+
+test "control state: styles follow a value, a message and typed text" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, "<!doctype html><style>input{color:rgb(0,0,0)} input:invalid{color:rgb(1,0,0)} form:invalid b{color:rgb(2,0,0)} fieldset:has(:invalid) i{color:rgb(3,0,0)} input:placeholder-shown+u{color:rgb(4,0,0)}</style><form><fieldset><input id=a required placeholder=p><u id=u></u><i id=i></i></fieldset><b id=b></b></form>")
+    let _ = run(mut rt, "C=()=>[a,b,i,u].map(e=>getComputedStyle(e).color.slice(4,5)).join('');0")
+    assert run(mut rt, "C()") == "1234"
+    assert run(mut rt, "a.value='1';C()") == "0000"
+    assert run(mut rt, "a.setCustomValidity('x');C()") == "1230"
+    assert run(mut rt, "a.setCustomValidity('');C()") == "0000"
+    assert run(mut rt, "a.className='k';b.style.width='1px';C()") == "0000"
+    assert run(mut rt, "a.value='';a.focus();C()") == "1234"
+    user_text(mut rt, "z")
+    assert run(mut rt, "a.value+C()") == "z0000"
+    assert run(mut rt, "a.minLength=3;C()") == "1230"
+    // What a script writes is never too short, even if it's the same text.
+    assert run(mut rt, "a.value='z';C()") == "0000"
+}
+
+test "control state: a rule that comes later finds values, not attributes" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, "<!doctype html><style>input{color:rgb(0,0,0)}</style><input id=a required><input id=b required value=x>")
+    let _ = run(mut rt, "C=()=>[a,b].map(e=>getComputedStyle(e).color.slice(4,5)).join('');0")
+    assert run(mut rt, "a.value='1';b.value='';C()") == "00"
+    assert run(mut rt, "document.styleSheets[0].insertRule('input:invalid{color:rgb(1,0,0)}',1);C()+C()") == "0101"
+    assert run(mut rt, "a.value='';b.value='2';C()") == "10"
+    // Matching one element first leaves the rest for the styles.
+    assert run(mut rt, "a.value='3';b.value='';a.matches(':valid')+C()") == "true01"
+    // Asking for styles again changes nothing.
+    let version = rt.host.doc.version
+    assert run(mut rt, "C()") == "01"
+    assert rt.host.doc.version == version
+}
+
+test "control state: controls that left the page cost nothing, and count again when they are back" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, "<!doctype html><form id=f></form>")
+    let _ = run(mut rt, STATES)
+    assert run(mut rt, "for(let i=0;i<20;i++){f.innerHTML='<div><input required></div>';f.matches(':invalid')};S(f)") == "I"
+    assert rt.host.doc.controls.len() == 2
+    assert run(mut rt, "g=f.firstChild;q=g.firstChild;g.remove();S(f)+S(q)") == "VI"
+    assert rt.host.doc.controls.len() == 1
+    assert run(mut rt, "q.value='1';h=S(q);q.value='';h+S(q)") == "VI"
+    assert run(mut rt, "f.append(g);S(f)+S(q)") == "II"
+    assert rt.host.doc.controls.len() == 2
+    assert run(mut rt, "q.value='1';S(f)+S(q)") == "VV"
+    // A tree outside of the page, with a radio group of its own.
+    assert run(mut rt, "g=document.createElement('form');g.innerHTML='<input type=radio name=a required><input type=radio name=a>';h=[g,...g.children].map(S).join('');g.lastChild.checked=true;h+[g,...g.children].map(S).join('')+g.querySelectorAll(':valid').length") == "IIIVVV2"
+}

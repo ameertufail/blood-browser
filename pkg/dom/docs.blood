@@ -72,6 +72,18 @@ pub fn Document.is_connected(d: Document, n: base.NodeId) -> bool {
     }
 }
 
+/// Whether `n` is in the page's own document, through shadow roots, and not in one that a script made.
+pub fn Document.in_page(d: Document, n: base.NodeId) -> bool {
+    let at = n
+    loop {
+        at = d.root_of(at)
+        if at == d.root { return true }
+        if d.nodes[at.ix].flags & F_SHADOW_ROOT == 0 { return false }
+        at = d.nodes[at.ix].host
+        if at.is_none() { return false }
+    }
+}
+
 /// Keeps the list of elements with each id: a list through the nodes, its head found by atom.
 priv fn reindex_id(mut d: Document, n: base.NodeId, id: base.Atom) {
     let was = d.nodes[n.ix].id

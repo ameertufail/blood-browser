@@ -15,3 +15,64 @@ test "type mismatch invalidates optional fields and readonly matches neither sta
     d.set_attr(n,base.atom.READONLY,"")
     assert !matches(d,n,valid) && !matches(d,n,invalid)
 }
+
+test "what the engine knows of a control counts before its attributes" {
+    let d = dom.Document.new()
+    let form = d.create_element("form")
+    let n = d.create_element("input")
+    d.append(d.root,form)
+    d.append(form,n)
+    let kept = d.create_element("p")
+    d.append(form,kept)
+    assert d.controls == [form,n]
+    for name in ["required","placeholder","min"] { let a = d.atoms.intern(name); d.set_attr(n,a,"5") }
+    d.set_attr(n,base.atom.TYPE,"number")
+    let valid = parse_selector(":valid")?
+    let invalid = parse_selector("p, :is(:invalid)")?
+    let range = parse_selector(":in-range")?
+    let out = parse_selector("input:not(:out-of-range)")?
+    let empty = parse_selector("form:has(:placeholder-shown)")?
+    assert asks_controls(valid) && asks_controls(invalid) && asks_controls(range) && asks_controls(out) && asks_controls(empty)
+    assert !asks_controls(parse_selector("input:checked, :required")?)
+    assert asks_itself(valid) && asks_itself(invalid) && asks_itself(out) && !asks_itself(empty)
+    assert !asks_itself(parse_selector("form:invalid b")?) && !asks_itself(parse_selector("b:is(:valid + b)")?)
+    // Nobody has worked it out: the attributes say it.
+    assert matches(d,n,invalid) && matches(d,n,range) && matches(d,n,out) && matches(d,form,empty)
+    assert !matches(d,form,valid) && !matches(d,form,invalid)
+    d.control_states.insert(n.ix,dom.S_VALID | dom.S_IN_RANGE)
+    d.control_states.insert(form.ix,dom.S_VALID)
+    assert matches(d,n,valid) && !matches(d,n,invalid) && matches(d,n,range) && matches(d,form,valid) && !matches(d,form,empty)
+    d.control_states.insert(n.ix,dom.S_INVALID | dom.S_OUT_OF_RANGE | dom.S_PLACEHOLDER)
+    d.control_states.insert(form.ix,dom.S_INVALID)
+    assert !matches(d,n,valid) && matches(d,n,invalid) && !matches(d,n,range) && !matches(d,n,out)
+    assert matches(d,form,invalid) && matches(d,form,empty)
+    // Barred from validation: neither.
+    d.control_states.insert(n.ix,0)
+    assert !matches(d,n,valid) && !matches(d,n,invalid)
+}
+
+test "a control whose state changed is styled again, and what hangs on it" {
+    let d = dom.Document.new()
+    let form = d.create_element("form")
+    let n = d.create_element("input")
+    let b = d.create_element("b")
+    let far = d.create_element("i")
+    d.append(d.root,form)
+    d.append(form,n)
+    d.append(form,b)
+    d.append(d.root,far)
+    d.log_mutations = true
+    d.control_states.insert(n.ix,dom.S_VALID | dom.S_PLACEHOLDER)
+    d.control_states.insert(form.ix,dom.S_VALID)
+    let e = Engine.new(Media {})
+    e.set_sheets([parse_sheet("@media (width:1px){input:invalid{color:red}} input:invalid{width:7px} form:invalid b{width:8px} input:placeholder-shown + b{height:9px}","")])
+    let st = e.style_all(mut d)
+    assert e.asks_controls
+    assert computed_text(st,n,.None,"width") == "auto" && computed_text(st,b,.None,"width") == "auto" && computed_text(st,b,.None,"height") == "9px"
+    d.control_states.insert(n.ix,dom.S_INVALID)
+    d.note_state(n)
+    d.control_states.insert(form.ix,dom.S_INVALID)
+    d.note_state(form)
+    e.restyle(mut d,mut st)
+    assert computed_text(st,n,.None,"width") == "7px" && computed_text(st,b,.None,"width") == "8px" && computed_text(st,b,.None,"height") == "auto"
+}

@@ -5,7 +5,7 @@ namespace web
 @derive(Copy, Eq)
 priv enum Simple { No, Id, Class, Tag, Any }
 
-pub struct Compiled { simple: Simple, atom: base.Atom, list: css.SelectorList }
+pub struct Compiled { simple: Simple, atom: base.Atom, list: css.SelectorList, asks: bool = false, asks_itself: bool = false }
 
 priv const MAX_COMPILED: u64 = 1024
 
@@ -31,6 +31,8 @@ priv fn compile(mut rt: js.Runtime, text: str) -> u32 fails { js.Throw } {
         c.atom = rt.host.doc.atoms.intern(s)
     } else {
         c.list = css.parse_selector(text) catch { css.BadSelector {} => { fail dom_error(mut rt, "SyntaxError", "'$text' is not a valid selector.") } }
+        c.asks = css.asks_controls(c.list)
+        c.asks_itself = css.asks_itself(c.list)
     }
     if rt.host.dom.compiled.len() >= MAX_COMPILED {
         rt.host.dom.compiled.clear()
@@ -68,6 +70,7 @@ pub fn select(mut rt: js.Runtime, root: base.NodeId, text: str, first: bool) -> 
     let k = rt.host.dom.compiled[c].simple
     let a = rt.host.dom.compiled[c].atom
     if k is .No {
+        if rt.host.dom.compiled[c].asks { ready_tree(mut rt.host, root) }
         let back = enter_tree(mut rt.host.doc, root)
         let out = css.query(rt.host.doc, root, rt.host.dom.compiled[c].list, first)
         rt.host.doc.root = back
@@ -107,6 +110,7 @@ pub fn Element_matches(mut rt: js.Runtime, this: base.NodeId, text: str) -> bool
     let c = compile(mut rt, text)?
     let k = rt.host.dom.compiled[c].simple
     if !(k is .No) { return simple_ok(rt.host.doc, this, k, rt.host.dom.compiled[c].atom) }
+    if rt.host.dom.compiled[c].asks { if rt.host.dom.compiled[c].asks_itself { ready_one(mut rt.host, this) } else { ready_tree(mut rt.host, this) } }
     let back = enter_tree(mut rt.host.doc, this)
     let ok = css.matches(rt.host.doc, this, rt.host.dom.compiled[c].list)
     rt.host.doc.root = back
@@ -122,6 +126,7 @@ pub fn Element_closest(mut rt: js.Runtime, this: base.NodeId, text: str) -> base
         while at.is_some() && !simple_ok(rt.host.doc, at, k, rt.host.dom.compiled[c].atom) { at = rt.host.doc.nodes[at.ix].parent }
         return at
     }
+    if rt.host.dom.compiled[c].asks { ready_tree(mut rt.host, this) }
     let back = enter_tree(mut rt.host.doc, this)
     let n = css.closest(rt.host.doc, this, rt.host.dom.compiled[c].list)
     rt.host.doc.root = back

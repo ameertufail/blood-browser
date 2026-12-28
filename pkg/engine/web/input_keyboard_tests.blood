@@ -37,7 +37,8 @@ test "input: Tab order, Enter submits and Escape cancels a dialog" {
     p.press("Enter")?
     assert p.evaluate("submitted")? == "true"
     p.press("Escape")?
-    assert !p.host.doc.has_attr(p.find("dialog")?, base.atom.OPEN)
+    let dialog = p.find("dialog")?
+    assert !p.host.doc.has_attr(dialog, base.atom.OPEN)
 }
 
 test "input: Tab continues from a negative tabindex focus, in both directions" {

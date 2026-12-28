@@ -93,6 +93,7 @@ priv fn tool_nodes(c:Cdp,mut p:web.Page,args:std.json.Value,unique:bool) -> Vec<
         let doc = c.frames[i].doc
         p.host.enter(doc)
         p.host.ensure_style()
+        p.host.ready_for_any()
         for node in tool_scan(p.host,args,"find")? {
             out.push(NodeAt { doc,node })
             if !unique || out.len() >= 2 { p.host.enter(p.top); return out }
@@ -114,6 +115,7 @@ priv fn tool_tree(mut c:Cdp,mut p:web.Page,name:str,args:std.json.Value) -> str 
         let doc = c.frames[i].doc
         p.host.enter(doc)
         p.host.ensure_style()
+        p.host.ready_for_any()
         let nodes = tool_scan(p.host,args,name)?
         if nodes.is_empty() { continue }
         let h = p.open_heap(doc) ?? fail no_window()

@@ -148,7 +148,8 @@ test "input: label forwards activation, summary toggles and hash links navigate"
     assert p.evaluate("document.activeElement.checked")? == "true"
     let _ = p.set_content("<details><summary style='display:block;width:130px;height:44px'>Text</summary></details>", "https://events.test/")
     p.click_timed("summary", 500)?
-    assert p.host.doc.has_attr(p.find("details")?, base.atom.OPEN)
+    let details = p.find("details")?
+    assert p.host.doc.has_attr(details, base.atom.OPEN)
     let _ = p.set_content("<a href='#frag' style='display:block;width:130px;height:44px'>Link</a>", "https://events.test/")
     p.click_timed("a", 500)?
     assert p.host.doc.url == "https://events.test/#frag"
