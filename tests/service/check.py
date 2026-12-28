@@ -77,13 +77,15 @@ def check_cli(tmp):
         "--delay-ms", "1", "--timeout", "2000", "-H", "A: x", "--header", "B: y", "-b", "id=2",
         "--cookie-file", jar, "--user-agent", "Example", "--proxy", "localhost:3128", "--no-proxy", "a,b",
         "--insecure", "--no-javascript", "--block", "image,font", "--block", "style", "--dark",
+        "--block-hosts", "ads.example,stats.example", "--block-hosts", "cdn.example",
         "--language", "fr", "--format", "jpeg", "--quality", "40", "--transparent", "--main-only",
         "--timings", "--json", "-o", path)
     data = json.loads(path.read_bytes())["data"]
     expected = dict(width=640, height=400, scale=1.5, full_page=True, selector="h2", until="NetworkIdle",
                     wait_selector="p", wait_function="true", delay_ms=1, timeout_ms=2000, scripts=False,
                     dark=True, insecure=True, user_agent="Example", proxy="http://localhost:3128",
-                    no_proxy=["a", "b"], block=["image", "font", "style"], accept_language="fr",
+                    no_proxy=["a", "b"], block=["image", "font", "style"],
+                    block_hosts=["ads.example", "stats.example", "cdn.example"], accept_language="fr",
                     format="Jpeg", quality=40, transparent=True, main_only=True, timings=True,
                     url="http://localhost:3000", headers=[dict(name="A", value="x"), dict(name="B", value="y")])
     for key, value in expected.items():
