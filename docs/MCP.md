@@ -50,6 +50,13 @@ number you can reuse after a navigation. If it goes stale, request a
 new tree. For replay prefer an explicit, unique locator. Use `wait` for
 a page-specific condition; load does not imply the application is ready.
 
+Rows of `tree`, `elements`, `forms` and `find` end with the states of the
+element, as in `e7 button "Menu" expanded=false`. `checked`, `expanded` and
+`pressed` have a value, and `level` gives the level of a heading.
+`disabled`, `selected`, `required` and `invalid` appear only when they
+apply. The rules are those of the CDP accessibility tree. The value typed
+into a field is not among them; use `evaluate` for that.
+
 Use `markdown`, `html` or `links` for reading, `structured_data` for metadata
 and JSON-LD, and `extract` with a [selector schema](extract.md) for precise
 fields. A clipped result starts with `nextOffset`; repeat with that byte

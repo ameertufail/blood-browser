@@ -159,12 +159,36 @@ priv fn tool_rows(mut c:Cdp,mut rt:js.Runtime,frame:u32,nodes:Vec<base.NodeId>,o
             if val != "" { text.push(" $key=${q(tool_short(val,180))}") }
         }
         if tag == "option" { text.push(" value=${q(tool_short(web.HTMLOptionElement_value(rt.host.doc,n),100))}") }
-        if tag == "input" && role is "checkbox" | "radio" { text.push(" checked=${web.HTMLInputElement_checked(rt.host.doc,n)}") }
-        if attr_of(rt.host.doc,n,"disabled").is_some() { text.push(" disabled") }
+        let checked = ax_checked(rt.host,n,role)
+        if checked != "" { text.push(" checked=$checked") }
+        let off = ax_off(rt.host,n)
+        if off || attr_of(rt.host.doc,n,"disabled").is_some() { text.push(" disabled") }
+        text.push(tool_states(rt,labels,n,role,off))
         text.push("\n")
         if text.len() >= budget { break }
     }
     text
+}
+
+/// The other states of an element, where they are set or say what it can do. Never what a field holds.
+/// They stay unquoted, so that whatever follows the last quote of a row is ours and not the page's.
+priv fn tool_states(rt:js.Runtime,labels:AxLabels,n:base.NodeId,role:str,off:bool) -> str {
+    let out = ""
+    let tag = tag_of(rt.host.doc,n)
+    // A native select always counts as closed.
+    let open = if tag == "select" { "" } else { ax_expanded(rt.host,n,role) }
+    if open != "" { out.push(" expanded=$open") }
+    let pressed = ax_pressed(rt.host,n,role)
+    if pressed != "" { out.push(" pressed=$pressed") }
+    // Others can't be selected. Asking about each would look through its whole list every time.
+    if tag == "option" || aria_text(rt.host,n,"aria-selected") == "true" {
+        if ax_selected(rt.host,labels,n,role,off) == .Some(true) { out.push(" selected") }
+    }
+    if ax_required(rt.host,n,role) == .Some(true) { out.push(" required") }
+    let field = if tag is "input" | "textarea" | "select" | "button" { ax_field(rt,n) } else { AxControl {} }
+    if ax_invalid(rt.host,n,field.bad,field.value) { out.push(" invalid") }
+    if role == "heading" { out.push(" level=${ax_level(rt.host,n)}") }
+    out
 }
 
 priv fn tool_action(mut c:Cdp,mut p:web.Page,name:str,args:std.json.Value,a:NodeAt) fails { DriverError } {

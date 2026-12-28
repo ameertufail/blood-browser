@@ -80,6 +80,8 @@ async def run(base,directory,mode):
         assert 'Sign in' in await call('forms')
         tree=await call('tree')
         assert 'Frame' in tree and 'Shadow' in tree
+        assert 'heading "Local shop" level=1\n' in tree
+        assert re.search(r'checkbox "" id="agree" type="checkbox" checked=false\n',tree)
         elements=await call('elements')
         ref=re.search(r'(e\d+) button "Add"',elements)[1]
         assert ref in await call('find',selector='#add')
