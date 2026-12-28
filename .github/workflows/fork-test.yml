@@ -1,0 +1,37 @@
+name: Fork test
+# One job for everything, to use as little of GitHub's machines as possible.
+on:
+  push:
+    branches: ['test-reviews']
+permissions:
+  contents: read
+concurrency:
+  group: fork-reviews
+  cancel-in-progress: true
+jobs:
+  all:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: packaging/ci/provision-compiler-memory.sh
+      - name: Tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld fonts-liberation binutils >/dev/null
+          ./install.sh toolchain
+      - name: Check
+        shell: bash
+        run: |
+          export PATH="$HOME/.blood/bin:$PATH"; set -o pipefail
+          blood check 2>&1 | tee r.txt | tail -60 || { grep -E -A1 '^refused|rejected|^error|^ *-->' r.txt | head -9 | cut -c1-300 | sed 's/^/::error::/'; exit 1; }
+      - name: Unit tests
+        shell: bash
+        run: |
+          export PATH="$HOME/.blood/bin:$PATH"; set -o pipefail
+          BLOOD_TEST_COHORT=1 BLOOD_TEST_VM=1 blood test --all-reaching 2>&1 | tee r.txt | tail -100 || { grep -E -B1 -A1 '^refused|fail cases|rejected' r.txt | head -9 | cut -c1-300 | sed 's/^/::error::/'; tail -1 r.txt | sed 's/^/::error::LAST /'; exit 1; }
+          tail -1 r.txt | sed 's/^/::notice::/'
