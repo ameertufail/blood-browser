@@ -523,7 +523,7 @@ pub fn read_request(what: What, body: [u8], query: str) -> ApiRequest fails { Ap
 pub fn fail_code(k: FailKind) -> str {
     match k {
         .None => "ok", .BadJob => "bad_request", .BadUrl => "bad_url", .Dns => "dns_failed", .Connect => "connect_failed"
-        .Tls => "tls_failed", .Proxy => "proxy_failed", .Protocol => "protocol_error", .Timeout => "timeout", .TooLarge => "too_large"
+        .Tls => "tls_failed", .Proxy => "proxy_failed", .Protocol => "protocol_error", .HttpStatus => "http_status", .Timeout => "timeout", .TooLarge => "too_large"
         .TooManyRedirects => "too_many_redirects", .Blocked => "blocked", .NotFound => "not_found", .NoSuchElement => "no_such_element"
         .Script => "script_error", .Unsupported => "unsupported", .Internal => "internal"
     }
@@ -533,7 +533,7 @@ pub fn fail_code(k: FailKind) -> str {
 pub fn fail_status(k: FailKind) -> u16 {
     match k {
         .None => 200, .BadJob | .BadUrl => 400, .Blocked => 403, .NotFound => 404, .NoSuchElement | .Script => 422
-        .Dns | .Connect | .Tls | .Proxy | .Protocol | .TooLarge | .TooManyRedirects => 502, .Timeout => 504
+        .Dns | .Connect | .Tls | .Proxy | .Protocol | .HttpStatus | .TooLarge | .TooManyRedirects => 502, .Timeout => 504
         .Unsupported => 501, .Internal => 500
     }
 }

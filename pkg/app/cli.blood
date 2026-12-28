@@ -74,6 +74,7 @@ priv fn page_spec() -> cli.Spec {
     option(mut s, "advance-ms", "", "Let this much page time pass after loading, without waiting for it: timers and script animations run")
     option(mut s, "settle-ms", "", "Soft limit on script settling, in milliseconds (5000)")
     option(mut s, "timeout", "", "Total timeout in milliseconds (30000)")
+    flag(mut s, "fail", "Count a page as failed (exit 4) if the site answers with status 400 or higher")
     option(mut s, "header", "H", "Name: value (repeatable)")
     option(mut s, "cookie", "b", "name=value (repeatable)")
     option(mut s, "cookie-file", "", "JSON object or array, Netscape file or name=value lines")
@@ -137,6 +138,8 @@ priv struct Batch {
     output: str
     synced: bool
     jar: str = ""
+    /// `--fail`: an HTTP error page is a failure.
+    fail_http: bool = false
     json: bool
     width: u64
 }
@@ -189,7 +192,7 @@ priv fn batch(what: What, m: cli.Matches) -> Batch needs { std.sys.Fs } fails { 
     if urls.len() > 1 && output != "-" && !output.contains("{n}") { fail bad("use {n} in --output for multiple URLs") }
     let width = number(m, "concurrency", 4, 1, 64)?
     let json = r.json || r.job.timings || (urls.len() > 1 && output == "-")
-    Batch { job: move r.job, urls, output, synced: has(m, "sync"), json, width }
+    Batch { job: move r.job, urls, output, synced: has(m, "sync"), fail_http: has(m, "fail"), json, width }
 }
 
 priv fn page_exit(kind: FailKind) -> u8 {
@@ -202,9 +205,19 @@ priv fn page_exit(kind: FailKind) -> u8 {
     }
 }
 
+priv fn status_note(status: u32) -> str { "the site answered $status" }
+
+/// A page that loaded, but that `--fail` counts as failed for its HTTP status. Pages without one have 0 or 200.
+priv fn refused_page(b: Batch, o: Output) -> bool { b.fail_http && o.ok() && o.status >= 400 }
+
 priv fn emit(b: Batch, n: u64, move o: Output) -> u8 needs { std.sys.Host, std.os.Libc } fails { std.sys.IoError } {
+    if refused_page(b, o) {
+        o.fail = .HttpStatus
+        o.message = status_note(o.status)
+    }
     let code = page_exit(o.fail)
     if !b.json {
+        if o.status >= 400 && !(o.fail is .HttpStatus) { std.sys.Stdio.eprintln("blood-browser: page $n: ${status_note(o.status)}") }
         for note in o.notes {
             if note == "page did not settle" { std.sys.Stdio.eprintln("blood-browser: $note") }
         }
@@ -350,7 +363,7 @@ priv fn run_batch(b: Batch, entered: u64) -> u8 needs { std.sys.Host, std.tasks.
     if b.urls.len() == 1 {
         let setup_us = (std.perf.now_ns() - entered) / 1000
         let out = render(b.job)
-        if out.ok() && !jar.is_empty() {
+        if out.ok() && !refused_page(b, out) && !jar.is_empty() {
             let .Some(cookies) = out.session_jar else { fail bad("could not save cookie jar") }
             let f = std.sys.AtomicFile.create(jar, 384)?
             f.write_all(std.json.encode<Vec<net.Cookie>>(cookies)) catch {

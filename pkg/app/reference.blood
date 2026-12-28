@@ -60,7 +60,7 @@ priv struct Reference { environment: Vec<Pair>, errors: Vec<JobErrorInfo> }
 /// Describe the variables without reading them. The service token must never appear here.
 priv fn reference_json() -> str {
     let errors: Vec<JobErrorInfo> = []
-    for k in [FailKind.BadJob, .BadUrl, .Dns, .Connect, .Tls, .Proxy, .Protocol, .Timeout, .TooLarge,
+    for k in [FailKind.BadJob, .BadUrl, .Dns, .Connect, .Tls, .Proxy, .Protocol, .HttpStatus, .Timeout, .TooLarge,
               .TooManyRedirects, .Blocked, .NotFound, .NoSuchElement, .Script, .Unsupported, .Internal] {
         errors.push(JobErrorInfo { kind: "$k", code: fail_code(k), http_status: fail_status(k), cli_exit: page_exit(k) })
     }

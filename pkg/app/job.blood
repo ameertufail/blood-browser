@@ -137,7 +137,7 @@ pub struct Job {
 /// Why a job failed, so a caller can choose an exit status or an HTTP status without reading text.
 @derive(Copy, Eq, Show, std.Json)
 pub enum FailKind {
-    None, BadJob, BadUrl, Dns, Connect, Tls, Proxy, Protocol, Timeout, TooLarge, TooManyRedirects, Blocked, NotFound
+    None, BadJob, BadUrl, Dns, Connect, Tls, Proxy, Protocol, HttpStatus, Timeout, TooLarge, TooManyRedirects, Blocked, NotFound
     NoSuchElement, Script, Unsupported, Internal
 }
 

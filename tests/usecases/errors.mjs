@@ -83,6 +83,15 @@ export function errors({site,add,api,cli,serviceURL}) {
   ]) failure('credentials/'+name,'text',{url:plain+'/',proxy:urls[name].replace(/:[^:]*@/,':bad@'),insecure:true},502,'proxy_failed',msg);
   failure('connect','text',{url:secure('good'),proxy:urls.http502},502,'proxy_failed','the proxy refused the connection: 502 Bad Gateway');
 
+  add('exit/http-status',async()=>{
+    const page = plain+'/x/status/503';
+    const usual = await cli(['text',page]), strict = await cli(['text','--fail',page]), json = await cli(['text','--fail','--json',page]);
+    assert.deepEqual([usual.code,usual.stderr,usual.stdout.toString().trim()],[0,'blood-browser: page 1: the site answered 503\n','Status 503']);
+    assert.deepEqual([strict.code,strict.stdout.length],[4,0]);
+    assert(strict.stderr.startsWith('blood-browser: page 1: http_status: the site answered 503'),strict.stderr);
+    const {error} = JSON.parse(json.stdout);
+    assert.deepEqual([json.code,error.code,error.message],[4,'http_status','the site answered 503']);
+  });
   for (const [id,args,status,message] of [
     ['usage',['text'],2,'"url" or "html" is needed (see --help)'],
     ['cookie-file',['text','--html',html,'--cookie-file','missing'],3,'I/O error: No such file or directory missing'],
