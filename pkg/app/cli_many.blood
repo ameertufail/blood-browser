@@ -24,6 +24,51 @@ priv fn batch_step(mut p: Pool, done: u64) -> BatchStep {
     if p.stats.spawn_failed >= 3 && count(p, .Empty) == p.config.size { .GiveUp } else { .Wait }
 }
 
+/// A page that failed in a way that may pass. Its next try is due at `at`.
+priv struct Again { page: u64, at: u64 }
+
+/// Takes failures that get another try out of the results, before they can be printed.
+priv fn keep_trying(b: Batch, mut p: Pool, mut tries: Vec<u64>, mut again: Vec<Again>, now: u64) {
+    if b.retries == 0 { return }
+    let i: u64 = 0
+    while i < p.finished.len() {
+        let page = p.finished[i].ticket
+        if tries[page - 1] >= b.retries || !end_may_pass(b.job, p.finished[i].end) { i += 1; continue }
+        let _ = try p.finished.swap_remove(i)
+        tries[page - 1] += 1
+        again.push(Again { page, at: now + retry_wait_ms(tries[page - 1]) * 1_000_000 })
+    }
+}
+
+priv fn end_may_pass(job: Job, end: End) -> bool {
+    match end {
+        .Answer(o) => may_pass(job, o.fail, o.status)
+        .TimedOut => may_pass(job, .Timeout, 0)
+        _ => false
+    }
+}
+
+/// A page whose next try is due, or 0.
+priv fn take_due(mut again: Vec<Again>, now: u64) -> u64 {
+    if again.find_index({ a => a.at <= now }) is .Some(i) {
+        if move (try again.swap_remove(i)) is .Ok(a) { return a.page }
+    }
+    0
+}
+
+/// `Pool.pause`, but not past the time of a next try.
+priv fn batch_pause(p: Pool, again: Vec<Again>, now: u64) -> Option<u64> {
+    let best: Option<u64> = p.pause()
+    for a in again {
+        // While no worker is free, the pool knows best when to look again.
+        if a.at <= now && p.idle().is_none() { continue }
+        let t: u64 = if a.at > now { a.at - now } else { 0 }
+        if best is .Some(b) && b <= t { continue }
+        best = .Some(t)
+    }
+    best
+}
+
 /// A sliding window bounds both process count and out-of-order results behind a slow URL.
 priv fn many(b: Batch) -> u8 needs { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } fails { std.sys.IoError } {
     let poller = std.sys.Poll.open()?
@@ -35,17 +80,24 @@ priv fn many(b: Batch) -> u8 needs { std.sys.Host, std.os.Libc, std.sys.ProcSys,
     let done: u64 = 0
     let code: u8 = 0
     let events: Vec<std.sys.PollEvent> = []
+    let tries: Vec<u64> = Vec.filled(b.urls.len(), 0)
+    let again: Vec<Again> = []
     while done < b.urls.len() {
         p.tick(mut poller)
         p.fill(mut poller)
-        while next < b.urls.len() && next < done + width {
-            let .Some(slot) = p.idle() else { break }
+        while p.idle() is .Some(slot) {
+            let page = take_due(mut again, std.perf.now_ns())
+            if page == 0 {
+                if next >= b.urls.len() || next >= done + width { break }
+                next += 1
+                page = next
+            }
             let job = b.job.clone()
-            job.url = b.urls[next].clone()
-            next += 1
+            job.url = b.urls[page - 1].clone()
             if job.console { p.workers[slot].grace = CONSOLE_GRACE }
-            p.give(mut poller, slot, next, job.encode(), std.perf.now_ns() + job.timeout_ms * 1_000_000)
+            p.give(mut poller, slot, page, job.encode(), std.perf.now_ns() + job.timeout_ms * 1_000_000)
         }
+        keep_trying(b, mut p, mut tries, mut again, std.perf.now_ns())
         match move batch_step(mut p, done) {
             .Print(f) => {
                 done += 1
@@ -59,7 +111,7 @@ priv fn many(b: Batch) -> u8 needs { std.sys.Host, std.os.Libc, std.sys.ProcSys,
             .Wait => {}
         }
         events.clear()
-        let _ = std.sys.Poll.wait(mut poller, mut events, p.pause())?
+        let _ = std.sys.Poll.wait(mut poller, mut events, batch_pause(p, again, std.perf.now_ns()))?
         for e in events { p.on_event(mut poller, e) }
     }
     code
