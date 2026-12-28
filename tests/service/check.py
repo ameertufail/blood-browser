@@ -34,8 +34,8 @@ env = os.environ.copy()
 env.pop("BLOOD_BROWSER_TOKEN", None)
 
 
-def cli(*cmd, expect=0):
-    p = subprocess.run([binary, *cmd], capture_output=True, timeout=8, env=env)
+def cli(*cmd, expect=0, stdin=None):
+    p = subprocess.run([binary, *cmd], capture_output=True, timeout=8, env=env, input=stdin)
     assert p.returncode == expect, (cmd[0], p.returncode, p.stderr[:300])
     return p.stdout
 
@@ -97,6 +97,16 @@ def check_cli(tmp):
     assert json.loads(cli("extract", "a", "--spec", "{}"))["spec"] == "{}"
     assert json.loads(cli("eval", "a", "--script", "42"))["source"] == "42"
     assert json.loads(cli("eval", "a", "42"))["source"] == "42"
+    script = b"\xef\xbb\xbf6 *\r\n7\r\n"
+    (tmp/"six.js").write_bytes(script)
+    for cmd, stdin in [(("--script", f"@{tmp/'six.js'}"), None), ((f"@{tmp/'six.js'}",), None),
+                       (("--script", "@-"), script), (("@-",), script)]:
+        assert json.loads(cli("eval", "a", *cmd, stdin=stdin))["source"] == "6 *\r\n7\r\n"
+    assert json.loads(cli("extract", "a", "--spec", "@-", stdin=b"{}"))["spec"] == "{}"
+    assert len(json.loads(cli("metadata", "a", "--actions", "@-", stdin=b'[{"click":"p"}]'))["actions"]) == 1
+    cli("eval", "a", "--script", "@-", "--actions", "@-", stdin=b"[]", expect=2)
+    cli("extract", "a", "--spec", "@-", stdin=b"\n", expect=2)
+    cli("extract", "a", "--spec", f"@{tmp/'missing'}", expect=3)
     for cmd in ("text", "markdown", "links", "screenshot", "pdf"):
         assert cli(cmd, "--html", "hello")
     start = time.monotonic()

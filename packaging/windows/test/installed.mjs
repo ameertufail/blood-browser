@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import * as fs from 'node:fs';
 
 const exe = path.resolve(process.argv[2]);
 const modules = path.resolve(process.argv[3], 'node_modules/@context-dot-dev');
@@ -17,6 +18,16 @@ assert.equal(run('version'), 'blood-browser ' + version);
 assert.equal(run('text', '--html', '<h1>Windows &amp; npm</h1>'), 'Windows & npm');
 assert.equal(run('eval', '--html', '<title>A</title><script>document.title += "B"</script>',
   '--script', 'document.title'), '"AB"');
+const script = path.resolve(process.argv[3], 'read title.js');
+const text = '\ufeff// Title\r\ndocument.title\r\n';
+fs.writeFileSync(script, text);
+try {
+  for (const [name, input] of [[script, ''], ['-', text]]) {
+    assert.equal(execFileSync(process.execPath, [launcher, 'eval', '--html', '<title>AB</title>', '--script', '@' + name], {
+      encoding: 'utf8', timeout: 15000, input,
+    }).trim(), '"AB"');
+  }
+} finally { fs.rmSync(script); }
 const pages = run('text', '-j', '2', 'data:text/html,first', 'data:text/html,second');
 assert.deepEqual(pages.split(/\r?\n/).map(line => JSON.parse(line).content), ['first', 'second']);
 const late = spawnSync(process.execPath, [launcher, 'screenshot', '--timeout', '1',
