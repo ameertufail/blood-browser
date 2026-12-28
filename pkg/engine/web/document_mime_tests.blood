@@ -21,3 +21,16 @@ test "navigation keeps charset only across matching types and ignores quoted com
     let b = response_types(["text/plain; charset=UTF-8, text/html, text/plain"])
     assert b.0 == "text/plain" && b.1.is_empty()
 }
+
+test "a navigation stays for a download or an answer without content, and for nothing else" {
+    // Status, type, disposition, and whether the page stays.
+    for v in [(200u16, "text/html", "attachment", true), (200u16, "text/html", "Attachment ; filename=a.html", true), (200u16, "application/zip", "", true),
+              (200u16, "application/octet-stream", "inline", true), (204u16, "", "", true), (205u16, "text/html", "", true),
+              (200u16, "text/html", "", false), (200u16, "text/html", "inline; filename=attachment", false), (200u16, "text/html", "attachments", false),
+              (404u16, "text/html; charset=utf-8", "", false), (200u16, "image/png", "", false), (200u16, "", "", false)] {
+        let h = net.Head { status: v.0, status_text: "", url: "https://example.test/", redirected: false, headers: [], protocol: "http/1.1" }
+        if v.1 != "" { h.headers.push(net.Header { name: "content-type", value: base.own(v.1) }) }
+        if v.2 != "" { h.headers.push(net.Header { name: "content-disposition", value: base.own(v.2) }) }
+        assert keeps_page(h) == v.3
+    }
+}

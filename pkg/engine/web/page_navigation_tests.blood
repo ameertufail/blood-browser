@@ -1,0 +1,84 @@
+namespace web
+
+/// There is no I/O thread here: put the answer to the next request where events wait before it is made.
+priv fn answer_ahead(mut p: Page, status: u16, kind: str, disposition: str, body: str) {
+    let id = net.ReqId { raw: p.host.io.next_id + 1 }
+    let head = net.Head { url: "https://events.test/file", status, status_text: "", protocol: "h2", redirected: false, headers: [] }
+    if kind != "" { head.headers.push(net.Header { name: "content-type", value: base.own(kind) }) }
+    if disposition != "" { head.headers.push(net.Header { name: "content-disposition", value: base.own(disposition) }) }
+    p.host.backlog.push(.Head { id, head: move head })
+    if body != "" { p.host.backlog.push(.Data { id, bytes: std.bytes.of_str(body) }) }
+    p.host.backlog.push(.Done { id, bytes: [] })
+}
+
+test "a page that goes to a download stays, and its scripts go on" {
+    for v in [("location.href = '/file'", 200u16, "application/zip", "attachment; filename=tool.zip"), ("location.replace('/file')", 200u16, "application/zip", ""),
+              ("a.click()", 200u16, "text/html", "attachment"), ("g.submit()", 204u16, "", ""), ("f.submit()", 205u16, "text/html", "")] {
+        let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+        defer p.close()
+        let _ = p.set_content("<h1>Thank you</h1><a id=a href='/file'>Get it</a><form id=g action='/file'></form><form id=f method=post action='/file'></form>", "https://events.test/page")
+        p.wait(.Load, 2000)?
+        let _ = p.evaluate("var log = '', ticked = false; onbeforeunload = () => { log += 'b' }; onpagehide = onunload = () => { log += 'u' }; setTimeout(() => ticked = true, 30); ${v.0}; 1")?
+        answer_ahead(mut p, v.1, v.2, v.3, "PK")
+        assert !pending_navigation(mut p)
+        assert p.host.view.phase is .Complete && p.host.view.error.is_none() && p.host.doc.url == "https://events.test/page"
+        assert p.host.notes.any({ n => n.starts_with("stayed on the page: https://events.test/file") })
+        assert p.host.active == 0 && p.host.backlog.is_empty() && p.host.view.refresh.is_none() && p.host.view.arrival is .Auto
+        let (urls, at) = p.host.page_history(0)
+        assert urls.len() == 1 && at == 0
+        p.wait(.Function("ticked"), 2000)?
+        assert p.evaluate("log + document.querySelector('h1').textContent + history.length")? == "\"bThank you1\""
+    }
+}
+
+test "a refresh to a download is not followed again" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    let _ = p.set_content("<meta http-equiv=refresh content='0;url=/file'><h1>Thank you</h1>", "https://events.test/page")
+    assert p.host.view.phase is .Complete
+    answer_ahead(mut p, 200, "application/zip", "", "PK")
+    p.wait(.Load, 2000)?
+    assert p.html().contains("Thank you") && p.hops == 1 && p.host.view.refresh.is_none()
+}
+
+test "a page that starts a download can still go elsewhere in the same step" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    let _ = p.set_content("<a id=a href='/file'>Get it</a>", "https://events.test/page")
+    p.wait(.Load, 2000)?
+    let _ = p.evaluate("a.click(); location.href = '/thanks'; 1")?
+    answer_ahead(mut p, 200, "application/zip", "", "PK")
+    assert !pending_navigation(mut p)
+    assert pending_navigation(mut p)
+    assert p.host.view.phase is .Requested && p.host.doc.url == "https://events.test/thanks"
+}
+
+test "a step back to an address that has no content any more is undone" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    let _ = p.set_content("<p>one", "https://events.test/one")
+    p.wait(.Load, 2000)?
+    let _ = p.set_content("<p>two", "https://events.test/two")
+    p.wait(.Load, 2000)?
+    p.host.travel(0, -1)
+    p.make_journeys()
+    answer_ahead(mut p, 204, "", "", "")
+    assert !pending_navigation(mut p)
+    let (urls, at) = p.host.page_history(0)
+    assert urls.len() == 2 && at == 1 && p.html().contains("two")
+}
+
+test "an answer that can be shown replaces the page, with one step in the history" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    let _ = p.set_content("<p>old", "https://events.test/page")
+    p.wait(.Load, 2000)?
+    let _ = p.evaluate("location.href = '/file#part'; 1")?
+    answer_ahead(mut p, 200, "text/html", "", "<p>new")
+    assert pending_navigation(mut p)
+    p.wait(.Load, 2000)?
+    assert p.html().contains("new") && !p.html().contains("old") && p.hops == 1
+    assert p.host.doc.url == "https://events.test/file#part" && p.host.view.referrer == "https://events.test/page"
+    let (urls, at) = p.host.page_history(0)
+    assert urls.len() == 2 && at == 1 && p.host.active == 0
+}
