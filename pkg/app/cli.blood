@@ -216,6 +216,7 @@ priv fn emit(b: Batch, n: u64, move o: Output) -> u8 needs { std.sys.Host, std.o
         o.message = status_note(o.status)
     }
     let code = page_exit(o.fail)
+    let asked: view str = b.urls[n - 1]
     if !b.json {
         if o.status >= 400 && !(o.fail is .HttpStatus) { std.sys.Stdio.eprintln("blood-browser: page $n: ${status_note(o.status)}") }
         for note in o.notes {
@@ -225,11 +226,11 @@ priv fn emit(b: Batch, n: u64, move o: Output) -> u8 needs { std.sys.Host, std.o
         if pending != "" { std.sys.Stdio.eprintln("blood-browser: $pending") }
     }
     if code != 0 {
-        std.sys.Stdio.eprintln("blood-browser: page $n: ${fail_code(o.fail)}: ${o.message}")
+        std.sys.Stdio.eprintln("blood-browser: page $n: ${fail_code(o.fail)}: ${o.message}${address_note(asked)}")
         if !b.json { return code }
     }
-    let data = if !o.ok() { std.bytes.Bytes.into_vec(error_body(fail_code(o.fail), o.message, "$n")) }
-        else if b.json { std.bytes.Bytes.into_vec(output_json(o, "$n")) }
+    let data = if !o.ok() { std.bytes.Bytes.into_vec(failed_json(o, "$n", asked)) }
+        else if b.json { std.bytes.Bytes.into_vec(output_json(o, "$n", asked)) }
         else { std.mem.take(mut o.body) }
     if b.output == "-" {
         std.sys.Stdio.write_out(data)?

@@ -95,13 +95,25 @@ export function errors({site,add,api,cli,serviceURL}) {
   for (const [id,args,status,message] of [
     ['usage',['text'],2,'"url" or "html" is needed (see --help)'],
     ['cookie-file',['text','--html',html,'--cookie-file','missing'],3,'I/O error: No such file or directory missing'],
-    ['load',['text',plain+'/x/raw/garbage'],4,'page 1: protocol_error: the server did not answer with HTTP'],
+    ['load',['text',plain+'/x/raw/garbage'],4,`page 1: protocol_error: the server did not answer with HTTP (${plain}/x/raw/garbage)`],
     ['timeout',['text','--delay-ms','5000','--timeout','150','--html',html],5,'page 1: timeout: gave up waiting for the requested delay'],
     ['selector',['text','--selector','#lost','--html',html],6,'page 1: no_such_element: nothing matches #lost'],
-    ['download',['html',attachment],6,'page 1: unsupported: a download, not a page'],
+    ['download',['html',attachment],6,`page 1: unsupported: a download, not a page (${attachment})`],
     ['script',['eval','--script','throw "offline"','--html',html],6,'page 1: script_error: offline']
   ]) add('exit/'+id,async()=>{
     const c = await cli(args);
     assert.deepEqual([c.code,c.stderr,c.stdout.toString()],[status,'blood-browser: '+message+'\n','']);
+  });
+  // Every line of a batch names its address, without the login that was in it.
+  add('exit/batch-context',async()=>{
+    const broken = plain+'/x/raw/garbage';
+    const c = await cli(['text','data:text/plain,North',broken.replace('//','//ada:hidden@')]);
+    assert.equal(c.code,4,c.stderr);
+    assert.equal(c.stderr,`blood-browser: page 2: protocol_error: the server did not answer with HTTP (${broken})\n`);
+    const [good,failed] = c.stdout.toString().trim().split('\n').map(line=>JSON.parse(line));
+    assert.deepEqual([good.content,good.request_id,good.requested_url],['North','1','data:text/plain,North']);
+    assert.deepEqual([failed.error,failed.request_id,failed.requested_url,failed.url],
+      [{code:'protocol_error',message:'the server did not answer with HTTP'},'2',broken,broken]);
+    assert(!('status' in failed));
   });
 }
