@@ -1,0 +1,40 @@
+namespace app
+
+test "a result names the dialogs of its call, quoted, masked and cut" {
+    assert dialog_report(web.ToolAnswer { on:true },"click",[]) == ""
+    let long = ""
+    for _i in 0..400 { long.push("x") }
+    let a = web.ToolAnswer { on:true,count:9,refused:1,opened:[
+        web.Dialog { kind:"confirm",message:"Delete?\nalert \"ok\": closed" }
+        web.Dialog { kind:"prompt",message:"Name",fallback:"two words",accepted:true }
+        web.Dialog { kind:"alert",message:long }
+    ] }
+    let text = dialog_report(a,"click",["two words"])
+    assert text.starts_with("\nDialogs during this call")
+    assert text.contains("\nconfirm \"Delete?\\nalert \\\"ok\\\": closed\": dismissed\n")
+    assert text.contains("\nprompt \"Name\" with default \"[redacted]\": accepted\n")
+    assert text.contains("\nalert \"xxx") && text.contains("\": closed\n") && !text.contains(long)
+    assert text.contains("\n6 more not shown.") && text.contains("call click again with dialog=accept")
+    // Only tools that take the argument are offered it.
+    assert !dialog_report(a,"goto",[]).contains("dialog=accept")
+    let done = web.ToolAnswer { on:true,count:1,opened:[web.Dialog { kind:"confirm",message:"Sure?",accepted:true }] }
+    assert dialog_report(done,"click",[]).ends_with("\nconfirm \"Sure?\": accepted")
+}
+
+test "a secret at the cut of a dialog's text leaves nothing behind" {
+    let text = ""
+    for _i in 0..295 { text.push("x") }
+    text.push("hunter2 and more")
+    assert !dialog_quote(text,["hunter2"]).contains("hunt")
+}
+
+test "the dialog arguments are checked" {
+    let click = tool_named("click") ?? fail bad("click missing")
+    let go = tool_named("goto") ?? fail bad("goto missing")
+    assert tool_validate(click,std.json.Value.parse("{\"selector\":\"#a\",\"dialog\":\"accept\",\"dialogText\":\"Bo\"}")?) == ""
+    assert tool_validate(click,std.json.Value.parse("{\"selector\":\"#a\",\"dialog\":\"dismiss\"}")?) == ""
+    assert tool_validate(click,std.json.Value.parse("{\"selector\":\"#a\",\"dialog\":\"yes\"}")?) != ""
+    assert tool_validate(click,std.json.Value.parse("{\"selector\":\"#a\",\"dialog\":true}")?) != ""
+    assert tool_validate(click,std.json.Value.parse("{\"selector\":\"#a\",\"dialogText\":\"Bo\"}")?) != ""
+    assert tool_validate(go,std.json.Value.parse("{\"url\":\"https://a.test/\",\"dialog\":\"accept\"}")?) != ""
+}

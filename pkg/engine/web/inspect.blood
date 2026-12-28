@@ -146,6 +146,8 @@ pub linear struct Tools {
     /// The controller waits, not the engine (`Page.pump_ready`), and until when it may.
     priv outside: bool = false
     priv wake: u64 = 0
+    /// Answers the dialogs of a browser tool's call. Off for protocol clients.
+    pub answer: ToolAnswer = ToolAnswer {}
     /// Out to the front process, from inside a dialog.
     pub out: Option<ToolSink> = .None
 }
@@ -583,7 +585,7 @@ priv fn tool_native(mut rt: js.Runtime, id: u32, a: js.Args) -> js.Value fails {
         let message = if a.argc == 0 { "" } else { rt.to_text(rt.arg(a, 0))? }
         let fallback = if kind != "prompt" || a.argc < 2 { "" } else { rt.to_text(rt.arg(a, 1))? }
         // A page on its way out gets no answer, as in Chrome.
-        let d = if rt.host.view.leaving { Dialog { kind: base.own(kind), message, fallback } } else { ask_dialog(mut rt.host, kind, message, fallback) }
+        let d = if rt.host.view.leaving { Dialog { kind: base.own(kind), message, fallback } } else { tool_answer(mut rt.host, kind, message, fallback) ?? ask_dialog(mut rt.host, kind, message, fallback) }
         return match id - TOOL_DIALOGS {
             0 => js.UNDEFINED
             1 => js.Value.bool(d.accepted)

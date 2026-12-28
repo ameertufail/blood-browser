@@ -1,0 +1,30 @@
+namespace web
+
+test "a tool call answers the dialogs of its window and keeps the first few" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, "<!doctype html>")
+    rt.host.tools.on = true
+    tools_world(mut rt)
+    let asks = "alert('hi') + ' ' + confirm('sure?') + ' ' + prompt('name?', 'Ann')"
+    assert run(mut rt, asks) == "undefined false null"
+    assert rt.host.tools.answer.count == 0
+    rt.host.tools.answer = ToolAnswer { on: true }
+    assert run(mut rt, asks) == "undefined false null"
+    assert rt.host.tools.answer.count == 3 && rt.host.tools.answer.refused == 2
+    assert rt.host.tools.answer.opened[1].kind == "confirm" && rt.host.tools.answer.opened[1].message == "sure?"
+    assert rt.host.tools.answer.opened[2].fallback == "Ann"
+    rt.host.tools.answer = ToolAnswer { on: true, accept: true }
+    assert run(mut rt, asks) == "undefined true Ann"
+    assert rt.host.tools.answer.refused == 0 && rt.host.tools.answer.opened[1].accepted
+    rt.host.tools.answer = ToolAnswer { on: true, accept: true, text: .Some("Bo") }
+    assert run(mut rt, asks) == "undefined true Bo"
+    // Another window's dialogs aren't this call's to answer.
+    rt.host.tools.answer = ToolAnswer { on: true, window: 7, accept: true }
+    assert run(mut rt, asks) == "undefined false null"
+    assert rt.host.tools.answer.count == 0
+    rt.host.tools.answer = ToolAnswer { on: true }
+    assert run(mut rt, "const long = 'x'.repeat(70000); for (let i = 0; i < 40; i++) alert(long); 1") == "1"
+    assert rt.host.tools.answer.count == 40 && rt.host.tools.answer.opened.len() == 5
+    assert rt.host.tools.answer.opened[0].message.len() == 65536
+}

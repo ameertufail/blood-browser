@@ -1,0 +1,34 @@
+/// Dialogs of a page that the browser tools drive. No client listens there, so the answer has to be
+/// ready before the dialog opens. A protocol client is asked by `ask_dialog` instead.
+namespace web
+
+/// How dialogs are answered while a tool call runs in one window, and what opened meanwhile.
+pub struct ToolAnswer {
+    pub on: bool = false
+    pub window: u32 = 0
+    pub accept: bool = false
+    /// What an accepted prompt gives. Without it, the page's own default.
+    pub text: Option<str> = .None
+    /// The first few, with their text cut. A page can open them in a loop.
+    pub opened: Vec<Dialog> = []
+    pub count: u64 = 0
+    /// Questions among them that were dismissed.
+    pub refused: u64 = 0
+}
+
+const ANSWERS_KEPT: u64 = 5
+/// Far more than is shown: secrets are masked in the whole of it before it's cut again.
+const ANSWER_TEXT: u64 = 65536
+
+priv fn answer_text(s: str) -> str { base.own(s[..s.floor_char_boundary(std.num.min(s.len(), ANSWER_TEXT))]) }
+
+/// The answer to a dialog of the window a tool call runs in. `None` when none runs there.
+priv fn tool_answer(mut h: Host, kind: str, message: str, fallback: str) -> Option<Dialog> {
+    if !h.tools.answer.on || h.tools.answer.window != h.window_of(h.at) { return .None }
+    let d = Dialog { kind: base.own(kind), message: answer_text(message), fallback: answer_text(fallback), accepted: h.tools.answer.accept }
+    h.tools.answer.count += 1
+    if kind != "alert" && !d.accepted { h.tools.answer.refused += 1 }
+    if h.tools.answer.opened.len() < ANSWERS_KEPT { h.tools.answer.opened.push(d.clone()) }
+    if kind == "prompt" && d.accepted { d.text = h.tools.answer.text.clone() ?? base.own(fallback) }
+    .Some(d)
+}
