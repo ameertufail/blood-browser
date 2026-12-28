@@ -152,9 +152,7 @@ priv fn input_clean(d: dom.Document, n: base.NodeId, t: str, s: str) -> str {
 priv fn input_default_mode(t: str) -> bool { t is "hidden" | "submit" | "button" | "reset" | "image" | "checkbox" | "radio" }
 
 pub fn HTMLInputElement_value(rt: js.Runtime, this: base.NodeId) -> str {
-    let t = input_type(rt.host.doc, this)
-    if (t == "radio" || t == "checkbox") && !has_html(rt.host.doc, this, "value") { return "on" }
-    if t == "file" {
+    if input_type(rt.host.doc, this) == "file" {
         let files = input_files(rt, this)
         if files.is_some() {
             let file = FileList_item(rt, files, 0)
@@ -162,11 +160,19 @@ pub fn HTMLInputElement_value(rt: js.Runtime, this: base.NodeId) -> str {
         }
         return ""
     }
-    if !input_default_mode(t) && rt.host.html_api.fields.get_view(html_key(rt.host, this)) is .Some(i) {
-        let f = rt.host.html_api.data[i.to_owned()]
-        if f.dirty { return input_clean(rt.host.doc, this, t, f.value) }
+    field_text(rt.host, this)
+}
+
+/// The value of an input or a textarea; nothing for one that takes files.
+priv fn field_text(h: Host, n: base.NodeId) -> str {
+    let area = html_tag(h.doc, n) == "textarea"
+    let t = if area { "" } else { input_type(h.doc, n) }
+    if (t == "radio" || t == "checkbox") && !has_html(h.doc, n, "value") { return "on" }
+    if !input_default_mode(t) && h.html_api.fields.get_view(html_key(h, n)) is .Some(i) {
+        let f = h.html_api.data[i.to_owned()]
+        if f.dirty { return if area { f.value.clone() } else { input_clean(h.doc, n, t, f.value) } }
     }
-    input_clean(rt.host.doc, this, t, base.own(ha(rt.host.doc, this, "value")))
+    if area { html_lf(child_text(h.doc, n)) } else { input_clean(h.doc, n, t, base.own(ha(h.doc, n, "value"))) }
 }
 
 priv fn html_units(s: str) -> u32 {
@@ -182,6 +188,9 @@ priv fn field_set(mut h: Host, n: base.NodeId, move v: str, changed: bool) {
         h.html_api.data[i].start = end
         h.html_api.data[i].end = end
         h.html_api.data[i].direction = "none"
+        h.doc.note_state(n)
+    } else if h.html_api.data[i].user_edited {
+        // What a script writes isn't too long or too short, even if it's the same.
         h.doc.note_state(n)
     }
     h.html_api.data[i].dirty = true
@@ -226,13 +235,7 @@ pub fn HTMLTextAreaElement_type() -> str { "textarea" }
 pub fn HTMLTextAreaElement_default_value(d: dom.Document, this: base.NodeId) -> str { child_text(d, this) }
 pub fn HTMLTextAreaElement_set_default_value(mut rt: js.Runtime, this: base.NodeId, value: str) { set_text_content(mut rt, this, value) }
 priv fn html_lf(s: str) -> str { s.replace("\r\n", "\n").replace("\r", "\n") }
-pub fn HTMLTextAreaElement_value(rt: js.Runtime, this: base.NodeId) -> str {
-    if rt.host.html_api.fields.get_view(html_key(rt.host, this)) is .Some(i) {
-        let f = rt.host.html_api.data[i.to_owned()]
-        if f.dirty { return f.value.clone() }
-    }
-    html_lf(child_text(rt.host.doc, this))
-}
+pub fn HTMLTextAreaElement_value(rt: js.Runtime, this: base.NodeId) -> str { field_text(rt.host, this) }
 pub fn HTMLTextAreaElement_set_value(mut rt: js.Runtime, this: base.NodeId, value: str) {
     let v = html_lf(value)
     let changed = v != HTMLTextAreaElement_value(rt, this)
@@ -299,6 +302,8 @@ priv fn clear_files(mut rt: js.Runtime, n: base.NodeId) {
     if rt.host.html_api.data[i].files is .Some(r) {
         rt.unroot(r)
         rt.host.html_api.data[i].files = .None
+        if rt.host.html_api.data[i].picked { rt.host.doc.note_state(n) }
+        rt.host.html_api.data[i].picked = false
     }
 }
 pub fn HTMLInputElement_files(mut rt: js.Runtime, this: base.NodeId) -> Handle {
@@ -316,6 +321,8 @@ pub fn HTMLInputElement_set_files(mut rt: js.Runtime, this: base.NodeId, value: 
     let v = wrap_file_list(mut rt, value)
     let r = rt.root(v)
     rt.host.html_api.data[i].files = .Some(r)
+    rt.host.html_api.data[i].picked = !rt.host.slots.file_list.at[value.ix].files.is_empty()
+    if rt.host.html_api.data[i].picked { rt.host.doc.note_state(this) }
 }
 
 priv fn input_mail(v: str) -> str {

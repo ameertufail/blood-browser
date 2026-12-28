@@ -32,6 +32,8 @@ pub fn Host.ensure_style(mut h: Host) {
         h.view.css.inline_vars = true
         h.view.sheets_dirty = true
     }
+    // Below nothing changes the document or the rules any more. New sheets can be the first that ask.
+    if h.view.css.asks_controls || h.view.sheets_dirty { ready_controls(mut h) }
     let whole = h.view.sheets_dirty || !h.view.styled
     if !whole && h.view.styles.version != h.doc.version {
         let version = h.view.styles.version

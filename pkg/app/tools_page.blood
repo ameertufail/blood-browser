@@ -173,6 +173,7 @@ priv fn tool_read(mut p:web.Page,name:str,args:std.json.Value) -> str fails { Dr
     let root = p.host.doc.root
     if sel != "" {
         let list = css.parse_selector(sel) ?? fail bad_selector()
+        p.host.ready_for(root, list)
         let found = css.query(p.host.doc,root,list,true)
         if found.is_empty() { fail invalid_arg("No matching subtree. Request tree or find first.") }
         root = found[0]
@@ -186,6 +187,7 @@ priv fn tool_read(mut p:web.Page,name:str,args:std.json.Value) -> str fails { Dr
         return std.json.encode<Vec<extract.Link>>(links)
     }
     if name == "extract" {
+        p.host.ready_for_any()
         return extract.select_styled_at(p.host.doc,.Some(p.host.view.styles),j_at(args,"schema").encode(),root)
     }
     extract.markdown_at(p.host.doc,.Some(p.host.view.styles),opts,root)

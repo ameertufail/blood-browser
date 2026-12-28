@@ -44,6 +44,8 @@ pub struct FieldState {
     pub clicking: bool = false
     pub constructing: bool = false
     pub files: Option<js.Root> = .None
+    /// There is a file in `files`.
+    pub picked: bool = false
     pub attached: bool = false
     pub validity_bits: u32 = 0
     pub form_value: Option<js.Root> = .None

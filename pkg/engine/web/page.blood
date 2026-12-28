@@ -252,6 +252,8 @@ pub fn Page.wait(mut p: Page, w: Wait, timeout_ms: u64) fails { LoadError } {
         .Selector(s) => {
             let list = css.parse_selector(s) catch { css.BadSelector { .. } => fail LoadError { kind: .BadSelector, message: "not a selector: $s" } }
             loop {
+                let top = p.host.doc.root
+                p.host.ready_for(top, list)
                 if !css.query(p.host.doc, p.host.doc.root, list, true).is_empty() { return }
                 if settle_limit(mut p.host, false) { return }
                 if p.host.active == 0 && !p.host.o.scripts { fail LoadError { kind: .NoSuchElement, message: "nothing matches $s" } }
@@ -515,8 +517,10 @@ pub fn collapse(text: str) -> str {
 }
 
 /// The first element that matches, in document order.
-pub fn Page.find(p: Page, selector: str) -> base.NodeId fails { LoadError } {
+pub fn Page.find(mut p: Page, selector: str) -> base.NodeId fails { LoadError } {
     let list = css.parse_selector(selector) catch { css.BadSelector { .. } => fail LoadError { kind: .BadSelector, message: "not a selector: $selector" } }
+    let top = p.host.doc.root
+    p.host.ready_for(top, list)
     let found = css.query(p.host.doc, p.host.doc.root, list, true)
     if found.is_empty() { fail LoadError { kind: .NoSuchElement, message: "nothing matches $selector" } }
     found[0]

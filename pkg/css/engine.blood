@@ -62,6 +62,8 @@ pub struct Engine {
     /// Somebody will ask for `explain`.
     pub explaining:bool = false
     priv last_why:u32 = 0
+    /// Some rules, in force or not, ask for the state of form controls: `:invalid` and the like.
+    pub asks_controls:bool = false
     /// Some rules ask containers, which ancestors are.
     priv asks_containers:bool = false
     /// By the name of an element whose place matters to others: which ones, inside of it. And by the name of
@@ -327,6 +329,7 @@ priv fn reindex(mut e: Engine) {
     e.place_reads.clear()
     e.place_under.clear()
     e.asks_containers = false
+    e.asks_controls = false
     e.pseudo_rules.clear()
     e.frames.clear()
     e.registrations.clear()
@@ -377,6 +380,10 @@ priv fn reindex(mut e: Engine) {
         for j in 0..held.rules.len() {
             let rule = held.rules[j]
             if e.reader && !reader_rule(rule.block, vars) { continue }
+            if !e.asks_controls {
+                e.asks_controls = asks_controls(rule.selectors)
+                for scope in rule.scopes { if asks_controls(scope.start) || asks_controls(scope.limit) { e.asks_controls = true } }
+            }
             // Media and feature queries cannot vary across elements. In
             // particular, avoid parsing them for every universal selector.
             let active = true

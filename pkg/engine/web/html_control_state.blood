@@ -1,0 +1,155 @@
+/// `:valid`, `:invalid`, `:in-range`, `:out-of-range` and `:placeholder-shown` hang on values and messages that only
+/// the engine has. The answers are left on the document for the CSS matcher, just before something asks for them.
+namespace web
+
+/// Bring `doc.control_states` up to date for a selector that is about to be matched in the tree of `n`.
+pub fn Host.ready_for(mut h: Host, n: base.NodeId, list: css.SelectorList) { if css.asks_controls(list) { ready_tree(mut h, n) } }
+/// The same for the whole page, before many selectors that nobody has looked at yet.
+pub fn Host.ready_for_any(mut h: Host) { ready_controls(mut h) }
+
+/// The page's controls, for its styles. An answer that has changed is noted as a change of its element, so that
+/// styles are done again there and nowhere else.
+priv fn ready_controls(mut h: Host) {
+    if h.doc.controls.is_empty() && h.dom.form_customs.is_empty() { return }
+    if !controls_current(h) {
+        let list = page_controls(mut h)
+        update_controls(mut h, list, true)
+    }
+    note_controls(mut h)
+}
+priv fn note_controls(mut h: Host) { h.doc.controls_at = dom.ControlsAt { version: h.doc.version, logged: h.doc.changes.len() } }
+
+/// A tree outside of the page has nothing remembered: it is looked through when someone asks.
+priv fn ready_tree(mut h: Host, n: base.NodeId) {
+    if h.doc.in_page(n) { ready_controls(mut h); return }
+    let top = h.doc.root_of(n)
+    let list: Vec<base.NodeId> = []
+    let at = top
+    while at.is_some() {
+        if h.doc.is_control(at) { list.push(at) }
+        at = h.doc.next_in(at, top)
+    }
+    update_controls(mut h, list, false)
+}
+
+/// For a selector that asks nothing of other elements: a script can change a value and match in a loop.
+priv fn ready_one(mut h: Host, n: base.NodeId) {
+    if !h.doc.is_control(n) { return }
+    if holds_controls(h.doc, n) { ready_tree(mut h, n); return }
+    let page = h.doc.in_page(n)
+    if page && controls_current(h) { note_controls(mut h); return }
+    let bits = state_of_control(h, n, .None)
+    put_control_state(mut h.doc, n, bits, page)
+}
+
+/// Nothing happened since the last look that can matter to a form control. Pages that move things about change
+/// styles and classes in every frame.
+priv fn controls_current(h: Host) -> bool {
+    let d: view dom.Document = h.doc
+    let was = d.controls_at
+    if was.version == d.version { return true }
+    // Every step of the version has to be in the log.
+    let count = d.changes.len()
+    if !d.log_mutations || count < was.logged || count - was.logged != d.version.wrapping_sub(was.version) { return false }
+    for i in was.logged..count {
+        match d.changes[i] {
+            .Attr { name, ns, .. } => if !(ns is .None) || name != base.atom.STYLE && name != base.atom.CLASS { return false }
+            .State { looks, .. } => if !looks { return false }
+            .Text { .. } | .Children { .. } => return false
+        }
+    }
+    true
+}
+
+/// Those in the page. The others leave the list: nodes are never freed, and a page that makes its form again and
+/// again would have more of them each time.
+priv fn page_controls(mut h: Host) -> Vec<base.NodeId> {
+    let all = std.mem.take(mut h.doc.controls)
+    let list: Vec<base.NodeId> = []
+    for n in all { if h.doc.in_page(n) { list.push(n) } else { let _ = h.doc.controls_away.insert(n.ix) } }
+    h.doc.controls = list.clone()
+    for c in h.dom.form_customs { if h.doc.in_page(c.node) { list.push(c.node) } }
+    list
+}
+
+priv const RADIO_ON: u8 = 1
+priv const RADIO_REQUIRED: u8 = 2
+priv fn is_radio(d: dom.Document, n: base.NodeId) -> bool { d.is_element(n, base.atom.INPUT) && input_type(d, n) == "radio" }
+/// What the radio buttons of one group have in common, "" for one without a name.
+priv fn radio_key(d: dom.Document, n: base.NodeId) -> str {
+    let name: view str = ha(d, n, "name")
+    if name.is_empty() { return "" }
+    "${html_tree_root(d, n).ix} ${form_owner(d, n).ix} $name"
+}
+
+/// `list` has every control of the trees that it is about.
+priv fn update_controls(mut h: Host, list: Vec<base.NodeId>, page: bool) {
+    let groups: Map<str, u8> = Map.new()
+    for n in list {
+        if !is_radio(h.doc, n) { continue }
+        let key = radio_key(h.doc, n)
+        if key == "" { continue }
+        let bits = groups.get(key) ?? 0
+        if input_marked(h.doc, n) { bits |= RADIO_ON }
+        if has_html(h.doc, n, "required") { bits |= RADIO_REQUIRED }
+        groups.insert(key, bits)
+    }
+    // Forms and fieldsets with an invalid control.
+    let bad: Set<u32> = Set.new()
+    for n in list {
+        if holds_controls(h.doc, n) { continue }
+        let missing: Option<bool> = .None
+        if is_radio(h.doc, n) {
+            let key = radio_key(h.doc, n)
+            let seen = groups.get(key) ?? 0
+            missing = .Some(seen == RADIO_REQUIRED)
+        }
+        let bits = state_of_control(h, n, missing)
+        put_control_state(mut h.doc, n, bits, page)
+        if bits & dom.S_INVALID == 0 { continue }
+        let form = form_owner(h.doc, n)
+        if form.is_some() { bad.insert(form.ix) }
+        let p = h.doc.at(n).parent
+        while p.is_some() {
+            if h.doc.is_element(p, base.atom.FIELDSET) { bad.insert(p.ix) }
+            p = h.doc.at(p).parent
+        }
+    }
+    for n in list {
+        if !holds_controls(h.doc, n) { continue }
+        let bits = if bad.contains(n.ix) { dom.S_INVALID } else { dom.S_VALID }
+        put_control_state(mut h.doc, n, bits, page)
+    }
+}
+
+priv fn holds_controls(d: dom.Document, n: base.NodeId) -> bool { d.is_element(n, base.atom.FORM) || d.is_element(n, base.atom.FIELDSET) }
+
+/// The first answer is no change: `ensure_style` asks before it makes styles with a rule that reads it. Neither is
+/// one outside of the page, which has no styles.
+priv fn put_control_state(mut d: dom.Document, n: base.NodeId, bits: u8, page: bool) {
+    let old = d.control_states.lookup(n.ix)
+    if old == .Some(bits) { return }
+    d.control_states.insert(n.ix, bits)
+    if page && old.is_some() { d.note_state(n) }
+}
+
+priv fn state_of_control(h: Host, n: base.NodeId, missing: Option<bool>) -> u8 {
+    let t = if h.doc.is_element(n, base.atom.INPUT) { input_type(h.doc, n) } else { "" }
+    let bits: u8 = 0
+    if (t is "text" | "search" | "tel" | "url" | "email" | "password" | "number" || h.doc.is_element(n, base.atom.TEXTAREA)) &&
+        has_html(h.doc, n, "placeholder") && field_text(h, n).is_empty() {
+        // "-" in a number field is no value yet, but it is there instead of the placeholder.
+        let typed = h.html_api.fields.get_view(html_key(h, n)) is .Some(i) && h.html_api.data[i.to_owned()].bad_input
+        if !typed { bits |= dom.S_PLACEHOLDER }
+    }
+    // Chrome never validates an image button.
+    if t == "image" || !can_validate(h.doc, n) { return bits }
+    let flags = validation_flags(h, n, missing)
+    bits |= if flags == 0 { dom.S_VALID } else { dom.S_INVALID }
+    if numeric_input(t) {
+        let limits = t == "range" || input_parse(t, ha(h.doc, n, "min")).is_finite() || input_parse(t, ha(h.doc, n, "max")).is_finite()
+        // With no value it counts as in range, whether there are limits or not.
+        if flags & (UNDERFLOW | OVERFLOW) != 0 { bits |= dom.S_OUT_OF_RANGE } else if limits || field_text(h, n).is_empty() { bits |= dom.S_IN_RANGE }
+    }
+    bits
+}

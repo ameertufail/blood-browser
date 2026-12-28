@@ -629,6 +629,7 @@ pub fn ElementInternals_set_validity(mut rt: js.Runtime, this: Handle, f: Validi
     rt.host.html_api.data[i].attached = true
     rt.host.html_api.data[i].validity_bits = bits
     rt.host.html_api.data[i].error = if bits == 0 { "" } else { text.clone() }
+    rt.host.doc.note_state(n)
     rt.host.slots.element_internals.at[this.ix].flags = bits
     rt.host.slots.element_internals.at[this.ix].message = if bits == 0 { "" } else { text }
 }

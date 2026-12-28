@@ -220,6 +220,7 @@ priv fn search_nodes(mut p: web.Page, query: str) -> Vec<base.NodeId> {
         return matches
     }
     if (try css.parse_selector(query)) is .Ok(selector) {
+        p.host.ready_for(root, selector)
         let found = css.query(p.host.doc, root, selector, false)
         if !found.is_empty() { return found }
     }
@@ -470,6 +471,7 @@ priv fn dom_command(mut c: Cdp, mut p: web.Page, session: u32, method: str, v: s
             let list = css.parse_selector(j_str(v, "selector")) catch { css.BadSelector { .. } => fail cdp_fail("DOM Error while querying") }
             p.host.enter(a.doc)
             let one = method == "DOM.querySelector"
+            p.host.ready_for(a.node, list)
             let found = css.query(p.host.doc, a.node, list, one)
             reveal(mut c, p.host, session, found)
             let ids: Vec<str> = []

@@ -4,6 +4,11 @@ priv fn attribute(d: dom.Document, n: base.NodeId, name: str) -> Option<view str
     d.attr(n, d.atoms.find(name)?)
 }
 priv fn has(d: dom.Document, n: base.NodeId, name: str) -> bool { attribute(d, n, name).is_some() }
+/// What the engine found out about a form control from its current value: one of the `dom.S_` bits.
+priv fn control_state(d: dom.Document, n: base.NodeId, bit: u8) -> Option<bool> {
+    let s = d.control_states.lookup(n.ix) ?? return .None
+    .Some(s & bit != 0)
+}
 
 priv fn word_in(s: str, word: str) -> bool {
     let i: u64 = 0
@@ -207,10 +212,10 @@ priv fn test_ok(d: dom.Document, n: base.NodeId, t: TestSel, scope: base.NodeId,
         kw.FULLSCREEN | kw.WEBKIT_FULL_SCREEN => el.flags & dom.F_FULLSCREEN != 0
         kw.CHECKED | kw.DEFAULT => checked(d, n, k == kw.DEFAULT)
         kw.INDETERMINATE => name == "progress" && !has(d, n, "value")
-        kw.IN_RANGE | kw.OUT_OF_RANGE => input && !has(d,n,"readonly") && !disabled(d, n) && range_state(d, n) == (if k == kw.IN_RANGE { 1 } else { 2 })
+        kw.IN_RANGE | kw.OUT_OF_RANGE => control_state(d, n, if k == kw.IN_RANGE { dom.S_IN_RANGE } else { dom.S_OUT_OF_RANGE }) ?? (input && !has(d,n,"readonly") && !disabled(d, n) && range_state(d, n) == (if k == kw.IN_RANGE { 1 } else { 2 }))
         kw.READ_ONLY | kw.READ_WRITE => ((input && !has(d, n, "readonly") && !has(d, n, "disabled")) || has(d, n, "contenteditable")) == (k == kw.READ_WRITE)
-        kw.PLACEHOLDER_SHOWN => input && has(d, n, "placeholder") && !(attribute(d, n, "value") is .Some(v) && v != "")
-        kw.VALID | kw.INVALID => input && !disabled(d, n) && validates(d,n) && invalid_control(d, n) == (k == kw.INVALID)
+        kw.PLACEHOLDER_SHOWN => control_state(d, n, dom.S_PLACEHOLDER) ?? (input && has(d, n, "placeholder") && !(attribute(d, n, "value") is .Some(v) && v != ""))
+        kw.VALID | kw.INVALID => control_state(d, n, if k == kw.VALID { dom.S_VALID } else { dom.S_INVALID }) ?? (input && !disabled(d, n) && validates(d,n) && invalid_control(d, n) == (k == kw.INVALID))
         _ => false
     }
 }
