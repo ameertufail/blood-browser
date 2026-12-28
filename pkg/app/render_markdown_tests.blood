@@ -17,6 +17,26 @@ test "Markdown negotiation is opt in and survives the worker protocol" {
     }
 }
 
+test "front matter is opt in, for Markdown alone, and describes the whole page" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let b = parse_batch(.Markdown, ["markdown","--front-matter","example.test"])?
+        assert Job.decode(b.job.encode())?.front_matter
+        assert !parse_batch(.Markdown, ["markdown","--main-only","example.test"])?.job.front_matter
+        assert read_request(.Markdown, "", "url=example.test&front_matter=1")?.job.front_matter
+        assert refusal(.Render, r#"{"html":"a","outputs":["markdown"],"front_matter":true}"#, "").contains("requires markdown")
+        assert refusal(.Text, "", "html=a&front_matter=1").contains("requires markdown")
+        let html = "<title>T</title><h1>One</h1><p id=x>Two</p>"
+        let job = Job { what:.Markdown, html:.Some(html), url:"https://example.test/", selector:"#x" }
+        let plain = render(job)
+        assert std.bytes.to_str(plain.body)? == "Two\n"
+        job.front_matter = true
+        let full = render(job)
+        assert std.bytes.to_str(full.body)? == "---\ntitle: \"T\"\nsource: \"https://example.test/\"\n---\n\nTwo\n"
+        let raw = render(Job { what:.Markdown, front_matter:true, url:"data:text/markdown,---%0Atitle:%20x%0A---%0A" })
+        assert std.bytes.to_str(raw.body)? == "---\n---\n\n---\ntitle: x\n---\n"
+    }
+}
+
 test "a static extraction doesn't request geometry but a script can force it" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let job = Job { html:.Some("<style>.hidden{display:none}</style><p>shown</p><p class=hidden>lost</p>"), what:.Markdown, timings:true }

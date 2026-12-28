@@ -8,6 +8,12 @@ defaults, attributes and common hiding conventions. No requests are issued.
   newline unless empty. `text` has the same arguments and returns visible text
   without an added final newline. `markdown_at` and `text_at` take a fourth
   argument, a subtree root (including the root element).
+- `extract.with_front_matter(doc, markdown)` puts a YAML block before Markdown.
+  Keys, in this order: title, source (the document's http, https or file URL),
+  canonical (when it differs from source), description, author, published,
+  modified, language. Values are double-quoted strings from `metadata`, always
+  on one line. Absent ones are left out. The block describes the whole document
+  even if the Markdown is of a subtree.
 - Options: `base_url` overrides the document base, `links` and `images` toggle
   Markdown destinations/images. `main_only` scores visible blocks by prose,
   text per element, linked fraction, paragraph count, position and main/article

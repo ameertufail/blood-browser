@@ -141,6 +141,12 @@ pub fn metadata(d: dom.Document) -> str {
 
 pub fn metadata_at(d: dom.Document, root: base.NodeId) -> str {
     if root.ix >= d.nodes.len() { return "null" }
+    std.json.encode(read_meta(d, root, true))
+}
+
+/// Without `structured`, `json_ld` and `microdata` stay empty and nothing is parsed for them.
+/// The other fields are the same either way.
+priv fn read_meta(d: dom.Document, root: base.NodeId, structured: bool) -> Meta {
     let b = base_of(d, "")
     let m = Meta { open_graph: Map.new(), twitter: Map.new() }
     let items: Vec<base.NodeId> = []
@@ -155,8 +161,9 @@ pub fn metadata_at(d: dom.Document, root: base.NodeId) -> str {
         // Nested items in foreign content also use the order index.
         if d.has_attr(n, base.atom.ITEMREF) { has_refs = true }
         if x.ns != .Html { continue }
-        if x.id != base.NO_ATOM && !index.ids.contains(x.id.ix) { index.ids.insert(x.id.ix, n) }
-        if d.has_attr(n, base.atom.ITEMSCOPE) && !d.has_attr(n, base.atom.ITEMPROP) { items.push(n) }
+        if structured && x.id != base.NO_ATOM && !index.ids.contains(x.id.ix) { index.ids.insert(x.id.ix, n) }
+        if structured && d.has_attr(n, base.atom.ITEMSCOPE) && !d.has_attr(n, base.atom.ITEMPROP) { items.push(n) }
+        if !structured && x.name == base.atom.SCRIPT { continue }
         let a = x.name
         if a == base.atom.HTML { m.language = base.own(attr_or(d, n, base.atom.LANG)) }
         else if a == base.atom.TITLE && m.title.is_empty() { m.title = collapse(d.text_content(n)) }
@@ -184,5 +191,5 @@ pub fn metadata_at(d: dom.Document, root: base.NodeId) -> str {
     if m.title.is_empty() { m.title = fallback_meta(m, "title") }
     if m.description.is_empty() { m.description = fallback_meta(m, "description") }
     if m.canonical.is_empty() { m.canonical = url_value(b, fallback_meta(m, "url")) }
-    std.json.encode(m)
+    m
 }

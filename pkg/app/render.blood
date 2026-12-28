@@ -241,7 +241,9 @@ priv fn one_output(mut page: web.Page, job: Job, what: What, until: u64) -> Outp
         .Markdown | .Text if page.host.view.shape is .Text && job.selector.is_empty() => {
             let mime = if what is .Text { "text/plain" } else { "text/markdown" }
             let text = page.host.doc.text_content(page.host.doc.root)
-            text_output("$mime; charset=utf-8", if what is .Text { text } else { extract.plain_markdown(text) })
+            if what is .Markdown { text = extract.plain_markdown(text) }
+            if job.front_matter { text = extract.with_front_matter(page.host.doc, text) }
+            text_output("$mime; charset=utf-8", text)
         }
         .Metadata => {
             let root = if job.selector.is_empty() { page.host.doc.root } else { page.find(job.selector)? }
@@ -273,6 +275,7 @@ priv fn one_output(mut page: web.Page, job: Job, what: What, until: u64) -> Outp
                 text_output("text/plain; charset=utf-8", text)
             } else {
                 let text = extract.markdown_at(page.host.doc, .Some(page.host.view.styles), o, root)
+                if job.front_matter { text = extract.with_front_matter(page.host.doc, text) }
                 page.host.clock.mark("markdown")
                 text_output("text/markdown; charset=utf-8", text)
             }

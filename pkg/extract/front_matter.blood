@@ -1,0 +1,61 @@
+/// What a page says about itself, as the YAML block that notes apps and static sites read at the
+/// top of a Markdown file.
+namespace extract
+
+/// `markdown` with the front matter of the whole document before it.
+pub fn with_front_matter(d: dom.Document, markdown: str) -> str {
+    let out = front_matter(read_meta(d, d.root, false), d.url)
+    if !markdown.is_empty() { out.push("\n"); out.push(markdown) }
+    out
+}
+
+/// One quoted string per line, without the fields the page lacks. An empty block is still written:
+/// otherwise Markdown that starts with `---` would be read as front matter.
+priv fn front_matter(m: Meta, url: str) -> str {
+    let out = "---\n"
+    put_field(mut out, "title", m.title)
+    // Not `url`, which static sites take for the page's own path. Literal HTML has no address,
+    // and a data: URL is the page itself.
+    if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("file://") { put_field(mut out, "source", url) }
+    if m.canonical != url { put_field(mut out, "canonical", m.canonical) }
+    put_field(mut out, "description", m.description)
+    put_field(mut out, "author", m.author)
+    put_field(mut out, "published", m.published)
+    put_field(mut out, "modified", m.modified)
+    put_field(mut out, "language", m.language)
+    out.push("---\n")
+    out
+}
+
+priv fn put_field(mut out: str, key: str, value: str) {
+    let v: view str = value.trim_view()
+    if v.is_empty() { return }
+    out.push(key)
+    out.push(": ")
+    out.push(quoted(v))
+    out.push("\n")
+}
+
+/// A double-quoted YAML string on one line. What YAML doesn't allow in a file, or may read as a
+/// line break, is escaped, so the text can't end the string or the block.
+priv fn quoted(text: str) -> str {
+    let hex = "0123456789abcdef"
+    let out = "\""
+    for c in text.chars() {
+        let n: u32 = c
+        if n == '"' { out.push("\\\"") }
+        else if n == '\\' { out.push("\\\\") }
+        else if n == 9 { out.push("\\t") }
+        else if n == 10 { out.push("\\n") }
+        else if n == 13 { out.push("\\r") }
+        else if n < 32 || (n >= 127 && n < 160) || n is 0x2028 | 0x2029 | 0xFEFF | 0xFFFE | 0xFFFF {
+            out.push("\\u")
+            for shift in [12u32, 8, 4, 0] {
+                let d = ((n >> shift) & 15).to_u64()
+                out.push(hex[d..d + 1])
+            }
+        } else { out.push_scalar(c) }
+    }
+    out.push("\"")
+    out
+}

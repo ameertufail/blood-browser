@@ -101,6 +101,8 @@ for (const [command, options, ok] of [
   ['tables', [], s => JSON.stringify(JSON.parse(s)) === '[[["Item","Cost"],["Book","12"]]]'],
   ['tables', ['--format','csv'], s => s.trim() === 'Item,Cost\r\nBook,12'],
   ['markdown', ['--main-only'], s => s.includes('# Story') && !s.includes('skip')],
+  ['markdown', ['--front-matter','--selector','h1'],
+    s => s.replace(base+'/"',base+'"') === `---\ntitle: "A & B"\nsource: "${base}"\ndescription: "Example"\n---\n\n# Story\n`],
   ['text', ['--selector','h1'], s => s.trim() === 'Story'],
   ['markdown', ['--selector','h1'], s => s.trim() === '# Story'],
 ]) {

@@ -1,0 +1,44 @@
+namespace extract
+
+test "front matter holds what the page says, in a fixed order" {
+    let d = page("<html lang=en><title> Day \n walks </title><link rel=canonical href=/walks><meta name=description content='Trips: \"short\" ones'><meta name=author content=Sam><meta property=article:published_time content=2026-01-02><meta property=article:modified_time content=2026-02-03><p>Hi</p>")
+    assert with_front_matter(d, "Hi\n") == "---\ntitle: \"Day walks\"\nsource: \"https://example.org/a/\"\ncanonical: \"https://example.org/walks\"\ndescription: \"Trips: \\\"short\\\" ones\"\nauthor: \"Sam\"\npublished: \"2026-01-02\"\nmodified: \"2026-02-03\"\nlanguage: \"en\"\n---\n\nHi\n"
+}
+
+test "front matter leaves out what the page lacks" {
+    let d = page("<link rel=canonical href=/a/><meta name=author content=' '><p>Hi</p>")
+    assert with_front_matter(d, "") == "---\nsource: \"https://example.org/a/\"\n---\n"
+    for url in ["", "about:blank", "data:text/html,<p>Hi</p>"] {
+        d.url = base.own(url)
+        assert !with_front_matter(d, "Hi\n").contains("source:")
+    }
+}
+
+test "front matter is the same without reading JSON-LD and microdata items" {
+    let d = page(r#"<title>Soup</title><script type="application/ld+json">{"name":"Stew","author":"Ann"}</script><p id=more itemprop=extra>Salt</p><article itemscope itemref=more><h1 itemprop=name>Broth</h1><meta itemprop=author content=Sam><meta itemprop=datePublished content=2026-01-02><time itemprop=dateModified datetime=2026-02-03>Feb</time></article>"#)
+    let all = read_meta(d, d.root, true)
+    assert all.json_ld.len() == 1 && all.microdata.len() == 1
+    let few = read_meta(d, d.root, false)
+    assert few.json_ld.is_empty() && few.microdata.is_empty()
+    let out = with_front_matter(d, "")
+    assert out == front_matter(all, d.url)
+    assert out == "---\ntitle: \"Soup\"\nsource: \"https://example.org/a/\"\nauthor: \"Sam\"\npublished: \"2026-01-02\"\nmodified: \"2026-02-03\"\n---\n"
+}
+
+test "a page can't pass its own Markdown off as front matter" {
+    let d = page("<p>Hi</p>")
+    d.url = "about:blank"
+    assert with_front_matter(d, "---\ntitle: mine\n---\n") == "---\n---\n\n---\ntitle: mine\n---\n"
+}
+
+test "hostile values stay inside one quoted line" {
+    assert quoted("a\n---\nadmin: true") == "\"a\\n---\\nadmin: true\""
+    assert quoted("\", x: \"y\\") == "\"\\\", x: \\\"y\\\\\""
+    assert quoted("\r\t\u{0}\u{1b}\u{7f}\u{85}") == "\"\\r\\t\\u0000\\u001b\\u007f\\u0085\""
+    assert quoted("\u{2028}\u{2029}\u{feff}\u{ffff}") == "\"\\u2028\\u2029\\ufeff\\uffff\""
+    assert quoted("café 日本 \u{1f600} #tag: [x] {y} & * !") == "\"café 日本 \u{1f600} #tag: [x] {y} & * !\""
+    let d = page("<title>x</title><meta name=description content='a&#10;---&#10;admin: true&#13;b\"&#x2028;c\\'><meta name=author content='&#10;---&#10;'>")
+    let out = with_front_matter(d, "")
+    assert out == "---\ntitle: \"x\"\nsource: \"https://example.org/a/\"\ndescription: \"a\\n---\\nadmin: true\\rb\\\"\\u2028c\\\\\"\nauthor: \"---\"\n---\n"
+    assert out.split("\n").len() == 7
+}

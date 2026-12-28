@@ -24,6 +24,8 @@ All notable changes to Blood Browser are documented in this file.
 
 ### Added
 
+- `markdown --front-matter` (`front_matter` over HTTP) starts the output with the page's
+  title, source URL, description, author, dates and language as YAML.
 - GitHub community files: issue forms for bugs, features, and site
   compatibility; a Contributor Covenant Code of Conduct; CODEOWNERS;
   Dependabot configuration; and CI checks for repository metadata and the web
