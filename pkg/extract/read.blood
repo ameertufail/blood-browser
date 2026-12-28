@@ -184,7 +184,6 @@ priv fn visible_text(d: dom.Document, st: Option<view css.Styles>, top: base.Nod
                 flush_plain(mut p)
                 p.bytes.push_byte('\n')
             }
-            if alt && e.tag is .Img && !e.mute { plain_run(mut p, attr_or(d, n, base.atom.ALT), .Normal) }
         }
         if e.tag is .Cell {
             if e.leave { p.tab = true }
@@ -198,6 +197,8 @@ priv fn visible_text(d: dom.Document, st: Option<view css.Styles>, top: base.Nod
             let count: u64 = if e.tag is .P { 2 } else { 1 }
             if count > p.lines { p.lines = count }
         }
+        // Only now: the image may be a box that begins with a break.
+        if alt && !e.leave && e.tag is .Img && !e.mute { plain_run(mut p, attr_or(d, n, base.atom.ALT), .Normal) }
         if e.leave && level.loose && !(flow is .Block) && p.bytes.len() == level.from { p.lines = level.lines }
     }
     p.bytes.into_str_lossy()

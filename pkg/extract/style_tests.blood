@@ -203,3 +203,21 @@ test "items of a flex box or a grid, and floats, stand apart in text, fields, ta
     assert tables(d, .Some(s), .Json) == r#"[[["Plan","Fee"],["Basic","19\n99"]]]"#
     assert links(d, .Some(s), Options {})[0].text == "Issues 4"
 }
+
+test "the alternative text of an image that is an item or a float stands apart in links and tables" {
+    let sheet = ".f{display:flex}.g{display:grid}.l{float:left}.b{display:block}"
+    for (body, want) in [("<a class=f href=/x>19<img alt=99></a>", "19 99"), ("<a class=g href=/x>19<img alt=99></a>", "19 99"), ("<a href=/x>19<img class=l alt=99></a>", "19 99"),
+        ("<a href=/x>19<img class=b alt=99></a>", "19 99"), ("<a class=f href=/x><img alt=19>99</a>", "19 99"), ("<a class=f href=/x><img alt=19><img alt=99></a>", "19 99"),
+        // Without alternative text there is nothing to part.
+        ("<a class=f href=/x>19<img></a>", "19"), ("<a class=f href=/x><img alt=''>19</a>", "19"), ("<a href=/x>19<img class=l>99</a>", "1999"),
+        // In the line it touches its neighbours.
+        ("<a href=/x>19<img alt=99></a>", "1999"), ("<a href=/x><img alt=19>99</a>", "1999")] {
+        let d = page("<body>$body</body>")
+        let s = styled(mut d, sheet)
+        let got = links(d, .Some(s), Options {})
+        if got[0].text != want { assert "$body: ${got[0].text}" == want }
+    }
+    let d = page("<table><tr><th>Plan<th>Fee<tr><td>Basic<td><div class=f>19<img alt=99></div><tr><td>Plus<td>19<img alt=99></table>")
+    let s = styled(mut d, sheet)
+    assert tables(d, .Some(s), .Json) == r#"[[["Plan","Fee"],["Basic","19\n99"],["Plus","1999"]]]"#
+}
