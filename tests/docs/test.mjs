@@ -79,7 +79,7 @@ const checks = {
     assert.match(text,/Meet at noon/);
   }],
   'guides/waiting': ['Done','Ready','North','Saved'],
-  'guides/forms': ['Welcome, Ada','"m"'],
+  'guides/forms': ['Welcome, Ada','"m"',json(['Kyoto',true])],
   'guides/sessions': ['"theme=dark"','theme=dark\n'],
   'guides/interception': ['200 Local guide\n','Final\n'],
   'guides/files': ['notes.txt: Meet at noon\n',(out,cwd)=>{
