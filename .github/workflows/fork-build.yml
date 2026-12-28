@@ -1,0 +1,32 @@
+name: Fork build
+on:
+  push:
+    branches: ['test-*']
+permissions:
+  contents: read
+concurrency:
+  group: fork-build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: packaging/ci/provision-compiler-memory.sh
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld fonts-liberation binutils >/dev/null
+          export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
+          ./install.sh build 2>&1 | tee build.txt | tail -40 || { grep -E -A1 'rejected|^error|^ *-->' build.txt | head -9 | cut -c1-300 | sed 's/^/::error::/'; exit 1; }
+      - name: Smoke
+        shell: bash
+        run: |
+          set -o pipefail
+          node tests/smoke/smoke.mjs "$HOME/.local/bin/blood-browser" --js 2>&1 | tee smoke.txt || { grep -iE 'fail|not ok|✗|error' smoke.txt | head -9 | cut -c1-400 | sed 's/^/::error::/'; tail -2 smoke.txt | sed 's/^/::error::LAST /'; exit 1; }
+          tail -2 smoke.txt | sed 's/^/::notice::/'
