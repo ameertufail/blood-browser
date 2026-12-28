@@ -1,0 +1,47 @@
+/// What to say about a first argument that isn't a command.
+namespace app
+
+/// Every command a person can type, as in the help. A new command belongs here too.
+priv const COMMANDS: [str; 20] = [
+    "render", "screenshot", "markdown", "html", "text", "links", "metadata", "extract", "tables", "eval", "evaluate", "pdf"
+    "serve", "agent", "run", "mcp", "doctor", "reference", "version", "help"
+]
+
+priv fn unknown_command(cmd: str, windows: bool) -> ApiError {
+    let whole = command_for_url(cmd)
+    if whole != "" { return bad("unknown command: $cmd. Did you mean: $whole") }
+    let best = close_command(cmd, windows)
+    if best != "" { bad("unknown command: $cmd. Did you mean $best?") } else { bad("unknown command: $cmd") }
+}
+
+/// The command at most two edits away, and at most half the letters typed; "" for none.
+priv fn close_command(cmd: str, windows: bool) -> str {
+    let best: str = ""
+    if cmd.starts_with("-") { return best }
+    let low = base.own(cmd).ascii_lower_str()
+    let least: u64 = 3
+    for name in COMMANDS {
+        // The native Windows build only says that it doesn't have these.
+        if windows && name is "serve" | "agent" | "run" | "mcp" { continue }
+        let d = distance(low, name)
+        if d < least && d * 2 <= low.len() { least = d; best = name.clone() }
+    }
+    best
+}
+
+/// The whole command for an address without one; "" when `cmd` doesn't look like an address.
+priv fn command_for_url(cmd: str) -> str {
+    if cmd.starts_with("-") { return "" }
+    let scheme = scheme_of(cmd)
+    if scheme == "" {
+        let host = host_only(cmd[..cmd.find("/") ?? cmd.len()])
+        let dot = host.find(".") ?? 0
+        if !is_loopback_name(host) && (dot == 0 || host.ends_with(".") || host.contains(" ")) { return "" }
+        // More likely a local file than a site.
+        for end in [".html", ".htm", ".js", ".json"] { if host.ends_with(end) { return "" } }
+    } else if !(scheme is "http" | "https" | "file") { return "" }
+    let url = tidy_url(cmd) ?? return ""
+    // Shells give these a meaning of their own.
+    for mark in ["?", "&", ";", "(", " "] { if url.contains(mark) { return "blood-browser html \"$url\"" } }
+    "blood-browser html $url"
+}

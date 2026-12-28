@@ -1,0 +1,32 @@
+namespace app
+
+test "a mistyped command names the close one" {
+    assert unknown_command("screenshto", false).message == "unknown command: screenshto. Did you mean screenshot?"
+    assert close_command("hmtl", false) == "html" && close_command("HTML", false) == "html"
+    assert close_command("markdwon", false) == "markdown" && close_command("link", false) == "links"
+    assert close_command("evalute", false) == "evaluate" && close_command("docter", false) == "doctor"
+    assert close_command("sevre", false) == "serve" && close_command("mpcp", false) == "mcp"
+    assert close_command("agnet", false) == "agent" && close_command("runn", false) == "run"
+}
+
+test "an unrelated command gets no suggestion" {
+    assert unknown_command("frobnicate", false).message == "unknown command: frobnicate"
+    for cmd in ["", "x", "get", "foo", "open", "download", "--html", "--dark"] { assert close_command(cmd, false) == "" }
+}
+
+test "Windows suggests only commands it has" {
+    for cmd in ["sevre", "agnet", "runn", "mpcp"] { assert close_command(cmd, true) == "" }
+    assert close_command("docter", true) == "doctor" && close_command("screenshto", true) == "screenshot"
+}
+
+test "a URL without a command gets the whole command" {
+    let hint = "Did you mean: blood-browser html https://example.com"
+    assert unknown_command("example.com", false).message == "unknown command: example.com. $hint"
+    assert unknown_command("https://example.com", false).message == "unknown command: https://example.com. $hint"
+    assert command_for_url("localhost:3000/a") == "blood-browser html http://localhost:3000/a"
+    assert command_for_url("example.com/index.html") == "blood-browser html https://example.com/index.html"
+    assert command_for_url("https://a.test/?x=1&y=2") == "blood-browser html \"https://a.test/?x=1&y=2\""
+    for cmd in ["", "html", "page.html", "./page.html", "../a", "/tmp/a.html", "C:\\page.html", "ftp://a.test", "--proxy=a.test", "screenshot."] {
+        assert command_for_url(cmd) == ""
+    }
+}

@@ -94,6 +94,8 @@ export function errors({site,add,api,cli,serviceURL}) {
   });
   for (const [id,args,status,message] of [
     ['usage',['text'],2,'"url" or "html" is needed (see --help)'],
+    ['command',['screenshto','example.com'],2,'unknown command: screenshto. Did you mean screenshot? (see --help)'],
+    ['bare-url',['example.com'],2,'unknown command: example.com. Did you mean: blood-browser html https://example.com (see --help)'],
     ['cookie-file',['text','--html',html,'--cookie-file','missing'],3,'I/O error: No such file or directory missing'],
     ['load',['text',plain+'/x/raw/garbage'],4,`page 1: protocol_error: the server did not answer with HTTP (${plain}/x/raw/garbage)`],
     ['timeout',['text','--delay-ms','5000','--timeout','150','--html',html],5,'page 1: timeout: gave up waiting for the requested delay'],

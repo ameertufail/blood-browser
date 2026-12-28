@@ -355,7 +355,7 @@ priv fn command(args: Vec<str>, entered: u64) -> u8 needs { std.sys.Host, std.ta
         "help" | "--help" | "-h" => { let _ = cli.matches(page_spec(), ["--help"])?; return 0 }
         _ => ()
     }
-    let what = what_of(cmd) ?? fail bad("unknown command: $cmd")
+    let what = what_of(cmd) ?? fail unknown_command(cmd, std.os.target() is .Windows)
     run_batch(parse_batch(what, args)?, entered)?
 }
 
