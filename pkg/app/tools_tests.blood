@@ -98,6 +98,41 @@ test "controls are found by name on a page that was never laid out" {
     }
 }
 
+test "a list of elements says where it was cut" {
+    let c = Cdp {
+        id: "target", config: CdpPageConfig {}, objects: Map.new(), functions: Map.new()
+        net: NetLog { reqs: Map.new() }, streams: Map.new(), cover: Coverage { used: Set.new() }
+        trace: Trace { events: std.bytes.Bytes.new(), before: Map.new() }, tx: std.bytes.Bytes.new(), rng: 0
+    }
+    c.frames.push(FrameRec { doc: 0, id: "target", loader: "first" })
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    let html = "<!doctype html><style>button{display:block}</style>"
+    for _i in 0..10000 { html.push("<button>x</button>") }
+    let _ = p.set_content(html, "https://rows.test/")
+    // An offset this large asks for all rows at once.
+    let all = std.json.Value.parse("{\"offset\":1000000}")?
+    let whole = tool_tree(mut c, mut p, "elements", all)?
+    assert whole.contains("e10000 button") && !whole.contains("Cut after")
+
+    let _ = p.evaluate("var last=document.createElement('button');last.id='last';last.textContent='Next';document.body.append(last);1")?
+    let note = "Cut after 10000 elements. Use find with a selector, name, role or text for the rest.\n"
+    let cut = tool_tree(mut c, mut p, "elements", all)?
+    // The rows, their refs and their byte offsets stay as they were.
+    assert cut == "$whole$note"
+    assert tool_tree(mut c, mut p, "tree", all)?.ends_with(note)
+    let first = std.json.Value.parse("{\"limit\":64000}")?
+    assert tool_slice(tool_tree(mut c, mut p, "elements", first)?, first) == "nextOffset=64000\n${cut[..64000]}"
+    let found = tool_tree(mut c, mut p, "find", std.json.Value.parse("{\"selector\":\"#last\"}")?)?
+    assert found.contains("button \"Next\" id=\"last\"") && !found.contains("Cut after")
+
+    // Long rows reach the largest offset before the last element.
+    let _ = p.evaluate("var long='a'.repeat(180);for(const b of document.querySelectorAll('button'))for(const k of ['name','href','action'])b.setAttribute(k,long);1")?
+    let end = std.json.Value.parse("{\"offset\":4064000,\"limit\":64000}")?
+    let tail = tool_slice(tool_tree(mut c, mut p, "elements", end)?, end)
+    assert !tail.starts_with("nextOffset=") && tail.ends_with("Cut after 4 MB. Use find with a selector, name, role or text for the rest.\n")
+}
+
 test "fill sets dates, sliders and colors, and refuses what they can't hold" {
     // The control, the value given, and what it holds after; "!" when the call is to fail.
     let cases = [
