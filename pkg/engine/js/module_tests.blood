@@ -82,6 +82,34 @@ test "failed graphs cannot run on retry or poison independent imports" {
     assert rt.to_text(rt.eval_script("typeof ran+':'+path", "check")?)? == "undefined:https://example.org/ok.js"
 }
 
+test "a chain of thousands of imports runs from its end, in a cycle, after an await and deferred" {
+    // The last module imports the first again, waits for a promise, or is only wanted later.
+    for (first, last) in [("import './m0.js'", "import './m0.js'; globalThis.ran = []"), ("import './m0.js'", "globalThis.ran = []; await null"),
+        ("import defer * as d from './m0.js'; globalThis.early = typeof ran; d.x", "globalThis.ran = []")] {
+        let rt = Runtime.new()?
+        defer rt.close()
+        for i in 0..3000 { rt.add_module_source("https://example.org/m${i}.js", "import './m${i + 1}.js'; ran.push(${i})") }
+        rt.add_module_source("https://example.org/m3000.js", "${last}")
+        let p = rt.run_module("${first}; globalThis.out = [ran.length, ran[0], ran[2999], globalThis.early].join()", "https://example.org/root.js")?
+        rt.run_jobs()?
+        assert rt.hidden(p, 0).bits == 1
+        let early = if first.contains("defer") { "undefined" } else { "" }
+        assert rt.to_text(rt.eval_script("out", "check")?)? == "3000,2999,0,${early}"
+    }
+}
+
+test "a graph with too many modules is an error" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let src = ""
+    for i in 0..MAX_MODULES {
+        src.push("import './m${i}.js';")
+        rt.add_module_source("https://example.org/m${i}.js", "")
+    }
+    let .Err(e) = try rt.run_module(src, "https://example.org/root.js") else { assert false; return }
+    assert rt.format_uncaught(e.v).contains("Module graph limit")
+}
+
 test "deferred namespaces run once, on non-symbol access, even through re-export" {
     verify_module("import defer * as d from './a.js'; import * as a from './a.js';globalThis.out=[d!==a,d===await import.defer('./a.js'),d.n,Object.prototype.toString.call(d)].join(',')", "true,true,1,[object Deferred Module]")?
     verify_module("import defer * as d from './error.js';globalThis.out='not reached'", "42")?
