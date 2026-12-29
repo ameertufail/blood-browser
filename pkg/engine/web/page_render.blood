@@ -246,9 +246,11 @@ priv fn solve_requested(mut h:Host,reason:str,target:base.NodeId,clean:bool) -> 
                 let style: view css.ComputedStyle = h.view.styles.pool[id]
                 let vertical = !(h.view.styles.texts[style.text].writing_mode is .HorizontalTb)
                 let both = style.container_type == 2
+                // Shares of a width, such as `fr` columns, add up to a trace less than the
+                // whole: count in 64ths of a px, as scripts see it.
                 measured.insert(node.ix, base.Size {
-                    w: if both || !vertical { std.num.max(w, 0.0) } else { 0.0 }
-                    h: if both || vertical { std.num.max(height, 0.0) } else { 0.0 }
+                    w: if both || !vertical { snapped(std.num.max(w, 0.0)).to_f32() } else { 0.0 }
+                    h: if both || vertical { snapped(std.num.max(height, 0.0)).to_f32() } else { 0.0 }
                 })
             }
             if !h.view.css.feedback(move measured) { break }
