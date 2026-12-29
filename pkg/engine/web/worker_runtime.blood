@@ -47,6 +47,8 @@ priv struct WorkerMail {
     channel: str = ""
     origin: str = ""
     before: u64 = 0
+    /// A broadcast from another tab, in place of `graph`.
+    packed: str = ""
     /// Where an error was thrown. `origin` holds the address of the script then.
     line: u32 = 0
     column: u32 = 0
@@ -56,7 +58,7 @@ pub struct SharedWorker { priv port: js.Value = js.NULL }
 pub fn SharedWorker.trace(w: SharedWorker, mut m: Trace) { m.value(w.port) }
 
 priv fn mail_size(mail: WorkerMail) -> u64 {
-    mail.channel.len() + mail.origin.len() + mail.graph.bytes + mail.graph.nodes.len() * 160
+    mail.channel.len() + mail.origin.len() + mail.packed.len() + mail.graph.bytes + mail.graph.nodes.len() * 160
 }
 
 priv fn post_worker(mut h: Host, doc: u32, move mail: WorkerMail) {
@@ -353,9 +355,15 @@ priv fn receive_worker(mut rt: js.Runtime, id: u32) fails { js.Throw } {
         return
     }
     if mail.kind is .Broadcast {
-        if mail.origin != doc_location_origin(rt.host.doc) { return }
+        let here = if mail.packed.is_empty() { doc_location_origin(rt.host.doc) } else { broadcast_origin(rt.host) }
+        if mail.origin != here { return }
         let name = mail.channel.clone()
         let origin = mail.origin.clone()
+        if !mail.packed.is_empty() {
+            let data = unpack_broadcast(mut rt, mail.packed) ?? return
+            broadcast_here(mut rt, data, name, origin, NO_SLOT, mail.before)?
+            return
+        }
         let data = wire_decode(mut rt, mut mail.graph)?
         broadcast_here(mut rt, data, name, origin, NO_SLOT, mail.before)?
         return

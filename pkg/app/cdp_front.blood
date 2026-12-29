@@ -90,6 +90,8 @@ priv struct Target {
     rx: std.bytes.Bytes
     tx: std.bytes.Bytes
     sent: u64 = 0
+    /// Bytes of `BroadcastChannel` messages that its process has not taken yet.
+    broadcast_due: u64 = 0
     writable: bool = false
     /// Nobody has let it run yet, so new sessions may still hold it.
     fresh: bool = true
@@ -751,6 +753,7 @@ priv fn stop_page(mut f: Front, t: u64) needs { std.sys.Poll, std.sys.ProcSys, S
     f.targets[t].rx = std.bytes.Bytes.new()
     f.targets[t].tx = std.bytes.Bytes.new()
     f.targets[t].sent = 0
+    f.targets[t].broadcast_due = 0
 }
 
 /// How long a connection may take to say what it wants.

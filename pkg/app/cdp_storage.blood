@@ -141,6 +141,40 @@ priv fn publish_storage(mut c: Cdp, mut p: web.Page) {
         if note.remove_first { c.tell_front(storage_change_frame(note.origin,note.key.clone(),.None,.None,note.url)) }
         c.tell_front(storage_change_frame(note.origin,note.key.clone(),.None,note.value.clone(),note.url))
     }
+    // After the storage: a page often writes there and then tells the others to look.
+    for note in p.host.take_broadcasts() { c.tell_front(broadcast_frame(note.origin,note.name,note.body,0)) }
+}
+
+/// `size` is what the page process gives back with `broadcast_taken`.
+priv fn broadcast_frame(origin: str, name: str, body: str, size: u64) -> str {
+    "{\"op\":\"broadcast\",\"origin\":${q(origin)},\"name\":${q(name)},\"body\":${q(body)},\"size\":$size}"
+}
+
+/// How much a page process may be sent before it has taken what came earlier. A tab
+/// whose script never ends would otherwise let its messages pile up.
+priv const BROADCAST_DUE: u64 = 16_777_216
+
+/// Whether a message of context `ctx` goes to the process of `t`, which then owes `size`.
+/// One that hasn't started has no channels yet.
+priv fn broadcast_room(mut t: Target, ctx: str, size: u64) -> bool {
+    if t.fd < 0 || t.ctx != ctx || t.broadcast_due + size > BROADCAST_DUE { return false }
+    t.broadcast_due += size
+    true
+}
+
+/// Pass a `BroadcastChannel` message on to the other page processes of its context.
+priv fn share_broadcast(mut f: Front, ctx: u64, from: u64, v: std.json.Value) needs { std.sys.Poll, Sys } {
+    let origin = j_str(v,"origin")
+    if origin.is_empty() || origin == "null" { return }
+    let name = j_str(v,"name")
+    let body = j_str(v,"body")
+    let size = origin.len() + name.len() + body.len() + 256
+    let msg = broadcast_frame(origin,name,body,size)
+    let id = f.contexts[ctx].id.clone()
+    let sender = host_of(f,from)
+    for i in 0..f.targets.len() {
+        if i != sender && broadcast_room(mut f.targets[i],id,size) { to_page(mut f,i,FRAME_CTL,0,msg) }
+    }
 }
 
 priv fn storage_items_json(items: Map<str,str>) -> str {
