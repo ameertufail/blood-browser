@@ -71,6 +71,74 @@ test "a page that is loaded again goes back to where it was scrolled before it h
     }
 }
 
+priv fn take_steps(mut p: Page, delta: i64) {
+    p.host.travel(0, delta)
+    p.make_journeys()
+}
+
+test "entries of one document stay in it after a reload and after coming back from another page" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    let html = "<p>app"
+    let _ = p.set_content(html, "https://events.test/reload")
+    p.wait(.Load, 2000)?
+    let _ = p.evaluate("history.pushState({n:1},'','?1'); history.pushState({n:2},'','/reload#2'); location.reload(); 1")?
+    answer_reload(mut p, html)
+    p.wait(.Load, 2000)?
+    let listen = "window.draft='kept'; window.seen=[]; onpopstate=e=>seen.push(e.state && e.state.n); 1"
+    let _ = p.evaluate(listen)?
+    take_steps(mut p, -1)
+    assert p.host.view.refresh.is_none()
+    assert p.evaluate("[seen, draft, location.href].join()")? == "\"1,kept,https://events.test/reload?1\""
+    take_steps(mut p, 1)
+    take_steps(mut p, -2)
+    take_steps(mut p, 2)
+    assert p.host.view.refresh.is_none()
+    assert p.evaluate("[seen, draft, location.href].join()")? == "\"1,2,,2,kept,https://events.test/reload#2\""
+
+    // Another page has a document of its own, so this loads. The steps after it don't.
+    let _ = p.evaluate("location.href = '/reload?other'; 1")?
+    answer_reload(mut p, "<p>other")
+    p.wait(.Load, 2000)?
+    take_steps(mut p, -1)
+    assert p.host.view.refresh.is_some()
+    answer_reload(mut p, html)
+    p.wait(.Load, 2000)?
+    let _ = p.evaluate(listen)?
+    take_steps(mut p, -1)
+    assert p.host.view.refresh.is_none()
+    assert p.evaluate("[seen, draft, location.href].join()")? == "\"1,kept,https://events.test/reload?1\""
+}
+
+test "a reload that is redirected no longer shares its document with other entries" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    let _ = p.set_content("<p>app", "https://events.test/reload")
+    p.wait(.Load, 2000)?
+    let _ = p.evaluate("history.pushState(1,'','?1'); history.pushState(2,'','?2'); location.reload(); 1")?
+    // The answer comes from /reload, not from /reload?2.
+    answer_reload(mut p, "<p>app")
+    p.wait(.Load, 2000)?
+    take_steps(mut p, -1)
+    assert p.host.view.refresh.is_some()
+}
+
+test "a page restored from the page cache shows its other entries without loading them" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    let _ = p.set_content("<p>app", "https://events.test/reload")
+    p.wait(.Load, 2000)?
+    let _ = p.evaluate("history.pushState(1,'','?1'); history.pushState(2,'','?2'); window.seen=[]; onpopstate=e=>seen.push(e.state); 1")?
+    assert p.park_history("one", "https://events.test/other")
+    let _ = p.host.set_content("<p>other", "https://events.test/other")
+    take_steps(mut p, -1)
+    assert p.host.cached_loader() == "one"
+    assert p.restore_history("two", false)
+    take_steps(mut p, -1)
+    assert p.host.view.refresh.is_none()
+    assert p.evaluate("[seen, location.search].join()")? == "\"1,?1\""
+}
+
 test "a reload follows the restored snap area through a later layout" {
     let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
     defer p.close()
