@@ -12,7 +12,7 @@ pub fn select_styled_at(d: dom.Document, styles: Option<view css.Styles>, spec: 
     let v = std.json.Value.parse(spec) ?? return "null"
     if !v.is_object() { return "null" }
     let out = std.bytes.Bytes.new()
-    let state = Selection {}
+    let state = Selection { base: base_of(d, "") }
     fields(d, styles, root, v, mut out, 0, mut state)
     out.into_str_lossy()
 }
@@ -28,6 +28,8 @@ priv fn enabled(v: std.json.Value, key: str) -> bool {
 }
 
 priv struct Selection {
+    /// Made once: with the encoding of an old page it is too large to make for each match.
+    base: Base
     budget: u64 = 100_000
     text: TextLookup = TextLookup {}
     pattern: str = ""
@@ -112,13 +114,13 @@ priv fn field_value(d: dom.Document, styles: Option<view css.Styles>, n: base.No
         if enabled(v, "absolute") {
             // A missing attribute returned null above. An empty reference still names the document.
             let out = std.bytes.Bytes.new()
-            if resolve(mut out, base_of(d, ""), s) is .Inert { s = "" }
+            if resolve(mut out, state.base, s) is .Inert { s = "" }
             else { s = out.into_str_lossy() }
         }
     } else if kind == "html" || kind == "outer_html" {
         s = html.serialize(d, n, kind == "outer_html")
     } else if kind == "markdown" {
-        s = markdown_at(d, styles, Options {}, n)
+        s = markdown_with(d, styles, Options {}, n, mut state.base)
     } else if kind == "text" || kind == "number" || kind.is_empty() {
         let node: view dom.Node = d.nodes[n.ix]
         if node.kind is .Element && node.name == base.atom.TITLE {

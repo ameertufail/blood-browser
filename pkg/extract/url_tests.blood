@@ -50,6 +50,36 @@ test "links deduplicate Unicode and ACE host spellings" {
     assert got[0].internal
 }
 
+test "links, Markdown and fields write a query in the encoding of the page" {
+    let d = html.parse(b"<meta charset=gbk><a href='/\xD6\xD0?q=\xD6\xD0\xCE\xC4#\xD6\xD0'>Search</a>", html.Options {})
+    d.url = "http://a.test/"
+    assert d.encoding == "GBK"
+    let url = "http://a.test/%E4%B8%AD?q=%D6%D0%CE%C4#%E4%B8%AD"
+    let got = links(d,.None,Options {})
+    assert got.len() == 1
+    assert got[0].url == url
+    assert markdown(d,.None,Options {}) == "[Search]($url)\n"
+    // The field after the Markdown needs the same base again.
+    let spec = r#"{"m":{"selector":"a","type":"markdown"},"u":{"selector":"a","attr":"href","absolute":true}}"#
+    assert select(d, spec) == "{\"m\":\"[Search]($url)\\n\",\"u\":\"$url\"}"
+}
+
+test "only the query of a web address depends on the encoding" {
+    let d = html.parse("", html.Options { charset: "utf-8" })
+    d.url = "https://a.test/d/"
+    for t in [
+        ("UTF-8", "/\u{e9}?\u{e9}#\u{e9}", "https://a.test/%C3%A9?%C3%A9#%C3%A9"),
+        ("windows-1252", "/\u{e9}?\u{e9}#\u{e9}", "https://a.test/%C3%A9?%E9#%C3%A9"),
+        ("windows-1252", "?\u{e9}\n=\u{3042}", "https://a.test/d/?%E9=%26%2312354%3B"),
+        ("windows-1252", "//b.test?a b'\"<>|%20", "https://b.test/?a%20b%27%22%3C%3E|%20"),
+        ("windows-1252", "wss://a.test/?\u{e9}", "wss://a.test/?%C3%A9"), ("windows-1252", "mailto:a?\u{e9}", "mailto:a?%C3%A9"),
+        ("Shift_JIS", "x?\u{3042}", "https://a.test/d/x?%82%A0"), ("UTF-16LE", "?\u{e9}", "https://a.test/d/?%C3%A9"),
+    ] {
+        d.encoding = base.own(t.0)
+        std.test.assert_eq("${t.0} ${t.1}", url_value(base_of(d, ""), t.1), t.2)
+    }
+}
+
 test "a single slash after the base scheme keeps the authority" {
     let b = "https://shop.test:8443/menu/list"
     assert absolute("https:/tea", b) == "https://shop.test:8443/tea"

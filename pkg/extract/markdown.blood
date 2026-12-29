@@ -57,8 +57,14 @@ pub fn markdown(doc: dom.Document, styles: Option<view css.Styles>, o: Options) 
 
 pub fn markdown_at(doc: dom.Document, styles: Option<view css.Styles>, o: Options, root: base.NodeId) -> str {
     if root.ix.to_u64() >= doc.nodes.len() { return "" }
+    let b = base_of(doc, o.base_url)
+    markdown_with(doc, styles, o, root, mut b)
+}
+
+/// `markdown_at` with a base made before. The walk borrows `b` and gives it back.
+priv fn markdown_with(doc: dom.Document, styles: Option<view css.Styles>, o: Options, root: base.NodeId, mut b: Base) -> str {
     let k = Walk {
-        w: Out { out: std.bytes.Bytes.with_capacity(16_384), base: base_of(doc, o.base_url), tmp: std.bytes.Bytes.new() }
+        w: Out { out: std.bytes.Bytes.with_capacity(16_384), base: std.mem.replace(mut b, Base {}), tmp: std.bytes.Bytes.new() }
         tags: tag_table(doc, styles.is_some())
         known: class_flags(doc)
         table: TableSt {}
@@ -67,11 +73,15 @@ pub fn markdown_at(doc: dom.Document, styles: Option<view css.Styles>, o: Option
         images: o.images
         want_links: o.links
     }
-    if root != doc.root && excluded(doc, styles, root, k.tags, k.known) { return "" }
+    if root != doc.root && excluded(doc, styles, root, k.tags, k.known) {
+        b = std.mem.replace(mut k.w.base, Base {})
+        return ""
+    }
     let top = if o.main_only { main_node(doc, styles, root, k.tags, k.known) } else { root }
     k.prune = o.main_only && top != root
     if o.links { hang_links(mut k, doc, styles) }
     walk(mut k, doc, styles, top)
+    b = std.mem.replace(mut k.w.base, Base {})
     let out = std.mem.take(mut k.w.out)
     if out.len() > 0 { out.push_byte('\n') }
     out.into_str_lossy()
