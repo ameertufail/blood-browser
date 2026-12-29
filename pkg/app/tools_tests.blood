@@ -98,7 +98,6 @@ test "controls are found by name on a page that was never laid out" {
     }
 }
 
-<<<<<<< 5471198e00ef94e89d26e8ce1835f82d75caf6ac
 test "a list of elements says where it was cut" {
     let c = Cdp {
         id: "target", config: CdpPageConfig {}, objects: Map.new(), functions: Map.new()
@@ -134,8 +133,6 @@ test "a list of elements says where it was cut" {
     assert !tail.starts_with("nextOffset=") && tail.ends_with("Cut after 4 MB. Use find with a selector, name, role or text for the rest.\n")
 }
 
-||||||| ffd5efa8
-=======
 test "a text finds one control when only its own words or its label match too" {
     // The page, the text, and the id of the one match, or how many are left when the call is to be refused.
     let cases = [
@@ -172,7 +169,6 @@ test "a text finds one control when only its own words or its label match too" {
     assert wrong == ""
 }
 
->>>>>>> text-locator-label
 test "fill sets dates, sliders and colors, and refuses what they can't hold" {
     // The control, the value given, and what it holds after; "!" when the call is to fail.
     let cases = [

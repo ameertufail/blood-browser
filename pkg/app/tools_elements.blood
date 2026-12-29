@@ -162,17 +162,11 @@ priv fn tool_nodes(c:Cdp,mut p:web.Page,args:std.json.Value,unique:bool) -> Vec<
         p.host.enter(doc)
         // Names are made of the words that have a box; a selector alone needs no layout.
         if j_str(args,"role") != "" || j_str(args,"name") != "" || j_str(args,"text") != "" { p.host.ensure_layout() } else { p.host.ensure_style() }
-<<<<<<< 5471198e00ef94e89d26e8ce1835f82d75caf6ac
         let scan = tool_scan(p.host,args,"find")?
-        for node in scan.nodes {
-||||||| ffd5efa8
-        for node in tool_scan(p.host,args,"find")? {
-=======
-        let found = tool_scan(p.host,args,"find")?
+        let found = scan.nodes
         let text = lower_ascii(j_str(args,"text"))
         if unique && text != "" { tool_merge(p.host,mut found,text) }
         for node in found {
->>>>>>> text-locator-label
             out.push(NodeAt { doc,node })
             if !unique || out.len() >= 2 { p.host.enter(p.top); return out }
         }
