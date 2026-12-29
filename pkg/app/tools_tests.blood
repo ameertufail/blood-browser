@@ -98,6 +98,7 @@ test "controls are found by name on a page that was never laid out" {
     }
 }
 
+<<<<<<< 5471198e00ef94e89d26e8ce1835f82d75caf6ac
 test "a list of elements says where it was cut" {
     let c = Cdp {
         id: "target", config: CdpPageConfig {}, objects: Map.new(), functions: Map.new()
@@ -133,6 +134,45 @@ test "a list of elements says where it was cut" {
     assert !tail.starts_with("nextOffset=") && tail.ends_with("Cut after 4 MB. Use find with a selector, name, role or text for the rest.\n")
 }
 
+||||||| ffd5efa8
+=======
+test "a text finds one control when only its own words or its label match too" {
+    // The page, the text, and the id of the one match, or how many are left when the call is to be refused.
+    let cases = [
+        ("<button id=w><span>Sign in</span></button>", "Sign in", "w"),
+        ("<a id=w href=/z><h3>Tea</h3><p>Green tea</p></a>", "tea", "w"),
+        ("<label>Name <input id=w></label>", "Name", "w"),
+        ("<label for=w><span>Name</span></label><input id=w>", "Name", "w"),
+        ("<label><input id=w type=checkbox> <span>Remember me</span></label>", "Remember", "w"),
+        ("<h2><a id=w href=/z>News</a></h2>", "News", "w"),
+        ("<div role=menuitem><a id=w href=/z>Open</a></div>", "Open", "w"),
+        ("<button>Save</button><button>Save</button>", "Save", "2"),
+        ("<button><span>Save</span></button><p>Save</p>", "Save", "2"),
+        ("<label>Name <input></label><label>Name <input></label>", "Name", "2"),
+        ("<label><input type=checkbox> I accept the terms <a href=/z>terms</a></label>", "terms", "2"),
+        ("<h2>News <a href=/z>News</a></h2>", "News", "2"),
+        ("<div role=button>Save <a href=/z>Save as</a></div>", "Save", "2")
+    ]
+    let wrong = ""
+    for t in cases {
+        let c = Cdp {
+            id: "target", config: CdpPageConfig {}, objects: Map.new(), functions: Map.new()
+            net: NetLog { reqs: Map.new() }, streams: Map.new(), cover: Coverage { used: Set.new() }
+            trace: Trace { events: std.bytes.Bytes.new(), before: Map.new() }, tx: std.bytes.Bytes.new(), rng: 0
+        }
+        c.frames.push(FrameRec { doc: 0, id: "target", loader: "first" })
+        let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: false })
+        defer p.close()
+        let _ = p.set_content("<!doctype html>${t.0}", "https://words.test/")
+        let args = std.json.Value.parse("{\"text\":${q(t.1)}}")?
+        let nodes = tool_nodes(c, mut p, args, true)?
+        let got = if nodes.len() == 1 { attr_text(p.host.doc, nodes[0].node, "id") } else { "${nodes.len()}" }
+        if got != t.2 { wrong.push("${t.0}: wanted ${t.2}, got $got; ") }
+    }
+    assert wrong == ""
+}
+
+>>>>>>> text-locator-label
 test "fill sets dates, sliders and colors, and refuses what they can't hold" {
     // The control, the value given, and what it holds after; "!" when the call is to fail.
     let cases = [
