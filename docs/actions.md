@@ -91,7 +91,8 @@ The initial wait, optional top-level `wait_for`, `wait_function`, and
 `delay_ms` all precede the action list. Put a wait **inside** the list if it
 depends on an earlier action. Actions do not automatically wait for unrelated
 fetches, animations or timers. `timeout_ms` (`--timeout`) bounds the job;
-the service also counts queue time.
+the service also counts queue time. `click`, `type`, `fill`, `check`, `hover` and
+`scroll` with a selector wait for their element for as long as the job has left.
 
 ## Choosing the initial wait
 

@@ -541,6 +541,16 @@ test "fill, check and wait_function steps run in order" {
     }
 }
 
+test "a click waits for its target as long as the job may take" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Longer than the five seconds an action has without a job.
+        let o = render(Job { what: .Evaluate, until: .Load, timeout_ms: 20000
+            html: .Some("<p>Wait</p><script>setTimeout(()=>{const b=document.createElement('button');b.textContent='Go';b.onclick=()=>{window.hit=7};document.body.append(b)},5500)</script>")
+            actions: [.Click("button")], source: "window.hit" })
+        assert o.ok() && std.text.from_utf8(o.body)? == "7"
+    }
+}
+
 test "a wait_function step has the limits of the wait before the steps" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let first = render(Job { what: .Evaluate, settle_ms: 100, timeout_ms: 3000, html: .Some("<p>x</p>"), wait_function: "false", source: "1" })
