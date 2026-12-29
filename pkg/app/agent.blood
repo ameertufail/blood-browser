@@ -127,6 +127,8 @@ priv fn agent_call(mut f:Front,mut a:Agent,signals:std.sys.SignalWatcher,name:st
     let seq = a.calls
     let until = web.deadline_in(std.num.min(j_num(args,"timeoutMs",30000.0).to_u64(),60000)+1000)
     f.local_call = seq
+    // Opening and closing tabs answers at once, without a poll to collect the ended processes.
+    reap(mut f)
     if name == "search" && a.opts.search != "" && a.opts.search != "web" {
         let t = tool_named("search") ?? return tool_bad("No search tool")
         let why = tool_validate(t,args)

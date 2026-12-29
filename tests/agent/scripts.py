@@ -67,6 +67,10 @@ with tempfile.TemporaryDirectory() as d, ThreadingHTTPServer(('127.0.0.1',0),Fix
         run('return require("fs");',ok=False)
         run('await page.goto("file:///etc/hosts");',ok=False)
         run('await new Promise(()=>{});',ok=False)
+        # Quick calls are not held to the MCP limit of 256 a second, only to 1000 steps.
+        many=run('let n=0;for(;n<300;n++)await page.cookies();return n;')
+        assert json.loads(many.stdout)==300,many.stdout
+        assert 'exceeded 1000 steps' in run('for(;;)await page.cookies();',ok=False).stderr
         run('bad + ;',ok=False)
         run('while(true){}',ok=False)
         print('script API, trace, screenshot, restrictions and failures passed')

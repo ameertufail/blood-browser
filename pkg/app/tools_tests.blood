@@ -54,6 +54,27 @@ test "tool windows and grants do not leak the unmasked value" {
     assert tool_admit(mut rate,1_000_000_000)
 }
 
+test "the limit of calls per second holds for MCP, not for scripts and typed commands" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } {
+        let cfg = tool_config(["mcp"])?
+        let f = Front { cfg:move cfg,poller:std.sys.Poll.open()?,port:0,browser_id:"",by_sid:Map.new(),env:[],scratch:std.bytes.Bytes.new() }
+        defer { std.sys.Poll.close(mut f.poller) ?? () }
+        f.contexts.push(Context { id:"test",storage:Map.new(),names:Map.new() })
+        let browser = ToolBrowser { context:"test" }
+        let args = std.json.Value.parse("{}")?
+        // Listing cookies needs no page, so it answers at once.
+        for i in 0..300 {
+            let r = tools_call(mut f,mut browser,i,"cookies",args) ?? tool_bad("No answer")
+            assert !r.failed
+        }
+        let first = mcp_tool(mut f,mut browser,1,"cookies",args) ?? tool_bad("No answer")
+        assert !first.failed
+        f.cfg.tool_policy.rate = ToolRate { start:std.perf.now_ns(),calls:256 }
+        let busy = mcp_tool(mut f,mut browser,2,"cookies",args) ?? tool_bad("No answer")
+        assert busy.failed && busy.text.starts_with("Busy")
+    }
+}
+
 test "controls are found by name on a page that was never laid out" {
     let html = "<!doctype html><label>Email <input></label><button>Go</button><a href=/z>Help</a>"
     let asks = [("textbox","Email"),("button","Go"),("link","Help")]
