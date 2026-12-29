@@ -18,6 +18,61 @@ test "input: options and upload are live properties and fire input before change
     assert p.evaluate("file.files.length")? == "0"
 }
 
+/// `show` puts in a select and writes down its events.
+priv fn typed_select() -> str {
+    """
+    var seen='',sel,box=document.getElementById('box');
+    function show(html){
+        box.innerHTML=html;sel=box.querySelector('select');seen='';
+        sel.oninput=e=>seen+=e.isTrusted?'i':'?';
+        sel.onchange=()=>seen+='['+[...sel.selectedOptions].map(o=>o.text)+']';
+        sel.focus();
+    }
+    """
+}
+
+test "input: letters typed at a select choose the option that begins with them" {
+    let p = input_page("<div id=box></div>")?
+    defer p.close()
+    let _ = p.evaluate(typed_select())?
+    for (markup, keys, want) in [("<select><option>apple<option>banana<option>cherry</select>", "c", "i[cherry]"),
+        ("<select size=3><option>apple<option>banana<option>cherry</select>", "c", "i[cherry]"),
+        ("<select><option>x<option>cat<option>Cherry<option>cow</select>", "cccc", "i[cat]i[Cherry]i[cow]i[cat]"),
+        ("<select><option>x<option>cat<option>Cherry<option>cow</select>", "co", "i[cat]i[cow]"),
+        ("<select><option>x<option>new jersey<option>new york</select>", "NEW Y", "i[new jersey]i[new york]"),
+        ("<select><option>x<option disabled>cat<optgroup label=g disabled><option>cow</optgroup><option hidden>cut<option style=display:none>cup<option>cherry</select>", "cc", "i[cherry]"),
+        ("<select><option>x<option label=zebra>cherry<option>cow</select>", "c", "i[cow]"),
+        ("<select multiple><option selected>apple<option selected>banana</select>", "b", "i[banana]"),
+        ("<select><option>apple<option>banana<option>cherry</select>", "qc", "")] {
+        let _ = p.evaluate("show('$markup')")?
+        for ch in keys.chars() {
+            let key = ""
+            key.push_scalar(ch)
+            p.press(key)?
+        }
+        assert p.evaluate("seen")? == "\"$want\""
+    }
+}
+
+test "input: a pause or another focus ends the letters typed at a select" {
+    let p = input_page("<div id=box></div>")?
+    defer p.close()
+    let _ = p.evaluate(typed_select())?
+    let _ = p.evaluate("show('<select><option>apple<option>banana<option>cherry<option>&nbsp;Äpfel</select>')")?
+    p.press("q")?
+    p.runtimes[0].host.events.input.ahead.until = 0
+    p.press("c")?
+    assert p.evaluate("sel.selectedIndex")? == "2"
+    p.press("q")?
+    let _ = p.evaluate("sel.blur();sel.focus()")?
+    p.press("ä")?
+    assert p.evaluate("sel.selectedIndex")? == "3"
+    p.runtimes[0].host.events.input.ahead.until = 0
+    let _ = p.evaluate("sel.onkeypress=e=>e.preventDefault()")?
+    p.press("b")?
+    assert p.evaluate("sel.selectedIndex")? == "3"
+}
+
 test "input: resetting a form can be canceled and restores dirty controls" {
     let p = input_page("<form><button type=reset id=x>Reset</button><input id=f value=old><input id=c type=checkbox></form>")?
     defer p.close()

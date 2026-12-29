@@ -49,6 +49,7 @@ priv struct InputState {
     caught: bool = false
     point: base.Point = base.Point { x: 0.0, y: 0.0 }
     edited: base.NodeId = base.NO_NODE
+    ahead: TypeAhead = TypeAhead {}
 }
 
 pub struct Upload {
