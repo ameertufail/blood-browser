@@ -86,6 +86,7 @@ priv fn joined_headers(all: [net.Header], separator: str) -> str {
 }
 
 pub fn Cdp.agent(c: Cdp) -> str { if c.net.user_agent == "" { c.config.user_agent.clone() } else { c.net.user_agent.clone() } }
+pub fn Cdp.language(c: Cdp) -> str { if c.net.language == "" { c.config.language.clone() } else { c.net.language.clone() } }
 
 priv fn put_header(mut all: Vec<net.Header>, name: str, value: str) {
     for i in 0..all.len() {
@@ -628,8 +629,12 @@ priv fn network_command(mut c: Cdp, mut p: web.Page, session: u32, method: str, 
             send_headers(c, p)
         }
         "Network.setUserAgentOverride" | "Emulation.setUserAgentOverride" => {
-            c.net.user_agent = j_str(v, "userAgent")
-            c.net.language = j_str(v, "acceptLanguage")
+            let agent = j_str(v, "userAgent")
+            let language = j_str(v, "acceptLanguage")
+            // Taking back an override that had a language brings back the one from the start.
+            if agent == "" && language == "" && c.net.language != "" { set_locale(mut p, c.config.language) }
+            c.net.user_agent = move agent
+            c.net.language = move language
             set_agent(mut p, c.agent(), c.net.language, j_str(v, "platform"))
             send_headers(c, p)
         }

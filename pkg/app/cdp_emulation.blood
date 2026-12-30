@@ -82,7 +82,10 @@ priv fn emulation_command(mut c: Cdp, mut p: web.Page, session: u32, method: str
             let id = j_str(v, "timezoneId")
             if !set_timezone(mut p, id) { fail cdp_fail("Invalid timezone ID: $id") }
         }
-        "Emulation.setLocaleOverride" => set_locale(mut p, j_str(v, "locale"))
+        "Emulation.setLocaleOverride" => {
+            let locale = j_str(v, "locale")
+            set_locale(mut p, if locale == "" { c.language() } else { locale.clone() })
+        }
         "Emulation.setTouchEmulationEnabled" => {
             let enabled = j_bool(v, "enabled", false)
             if p.host.tools.touch != enabled {
@@ -195,7 +198,7 @@ priv fn media_changed(mut c: Cdp, mut p: web.Page) {
 
 priv fn set_agent(mut p: web.Page, agent: str, language: str, platform: str) {
     p.host.tools.agent = base.own(agent)
-    if language != "" { p.host.tools.language = base.own(language[..language.find(",") ?? language.len()]) }
+    if language != "" { set_locale(mut p, language) }
     p.host.tools.platform = base.own(platform)
 }
 
@@ -213,4 +216,28 @@ priv fn set_online(mut c: Cdp, mut p: web.Page, on: bool) {
 
 priv fn set_timezone(mut p: web.Page, id: str) -> bool { p.set_zone(id) }
 
-priv fn set_locale(mut p: web.Page, id: str) { p.host.tools.language = id.replace("_", "-") }
+/// `list` is one language or an `Accept-Language` list.
+priv fn set_locale(mut p: web.Page, list: str) {
+    p.host.tools.language = first_language(list)
+    p.host.tools.languages = []
+    if p.host.tools.language == "" { return }
+    for part in list.split(",") {
+        let name = first_language(part)
+        if name != "" && !p.host.tools.languages.contains(name) { p.host.tools.languages.push(name) }
+    }
+}
+
+/// The first language of an `Accept-Language` list, as pages see it: "fr-FR" of "fr_FR,fr;q=0.9".
+priv fn first_language(list: str) -> str {
+    let first = base.own(list[..list.find(",") ?? list.len()])
+    let tag = base.own(first[..first.find(";") ?? first.len()].trim())
+    let name = tag.replace("_", "-")
+    // Intl refuses "*" and whatever else names no language, so pages keep the default then.
+    if js.canonical_locale(name) == "" { "" } else { name.clone() }
+}
+
+/// Pages see the agent and language that the browser was started with, as servers do.
+priv fn set_identity(mut p: web.Page, config: CdpPageConfig) {
+    p.host.tools.agent = config.user_agent.clone()
+    set_locale(mut p, config.language)
+}

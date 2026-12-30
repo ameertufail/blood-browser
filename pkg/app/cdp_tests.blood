@@ -160,6 +160,64 @@ test "Emulation.setEmulatedMedia resets omitted media features" {
     assert !p.host.o.reduced_motion && !p.host.o.more_contrast && !p.host.o.less_transparency && !p.host.o.less_data && !p.host.o.forced_colors
 }
 
+test "the first language of a list" {
+    assert first_language("") == "" && first_language("fr_FR") == "fr-FR"
+    assert first_language("fr-FR,fr;q=0.9") == "fr-FR" && first_language(" de;q=0.8, en") == "de"
+    assert first_language("*") == "" && first_language("fr_FR.UTF-8") == "" && first_language("é,fr") == ""
+}
+
+test "navigator has the agent and language of the flags until a client overrides them" {
+    let config = cdp_config(["--user-agent=Flag/1", "--lang=fr-FR"], "")?.page
+    let c = Cdp {
+        id: "target", config: config.clone(), objects: Map.new(), functions: Map.new()
+        net: NetLog { reqs: Map.new() }, streams: Map.new(), cover: Coverage { used: Set.new() }
+        trace: Trace { events: std.bytes.Bytes.new(), before: Map.new() }, tx: std.bytes.Bytes.new(), rng: 0
+    }
+    c.frames.push(FrameRec { doc: 0, id: "target", loader: "first", url: "https://example.test/" })
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    set_identity(mut p, config)
+    let _ = p.set_content("<p>one", "https://example.test/")
+    let seen = "[navigator.userAgent,navigator.language]"
+    assert p.evaluate(seen)? == "[\"Flag/1\",\"fr-FR\"]"
+    let set = std.json.Value.parse("{\"userAgent\":\"Client/2\",\"acceptLanguage\":\"de-DE,de\"}")?
+    let _ = network_command(mut c, mut p, 0, "Network.setUserAgentOverride", set)?
+    assert p.evaluate(seen)? == "[\"Client/2\",\"de-DE\"]"
+    let unset = std.json.Value.parse("{\"userAgent\":\"\"}")?
+    let _ = network_command(mut c, mut p, 0, "Network.setUserAgentOverride", unset)?
+    assert p.evaluate(seen)? == "[\"Flag/1\",\"fr-FR\"]"
+    let locale = std.json.Value.parse("{\"locale\":\"es_ES\"}")?
+    let _ = emulation_command(mut c, mut p, 0, "Emulation.setLocaleOverride", locale)?
+    assert p.evaluate(seen)? == "[\"Flag/1\",\"es-ES\"]"
+    let none = std.json.Value.parse("{}")?
+    let _ = emulation_command(mut c, mut p, 0, "Emulation.setLocaleOverride", none)?
+    assert p.evaluate(seen)? == "[\"Flag/1\",\"fr-FR\"]"
+}
+
+test "navigator keeps to the language that servers are sent when overrides follow each other" {
+    let c = runtime_test_cdp()
+    c.config.language = "fr-FR"
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    set_identity(mut p, c.config)
+    let _ = p.set_content("<p>one", "https://example.test/")
+    let seen = "[navigator.userAgent,navigator.language]"
+    let both = std.json.Value.parse("{\"userAgent\":\"Client/2\",\"acceptLanguage\":\"de-DE,de\"}")?
+    let _ = network_command(mut c, mut p, 0, "Network.setUserAgentOverride", both)?
+    let none = std.json.Value.parse("{}")?
+    let _ = emulation_command(mut c, mut p, 0, "Emulation.setLocaleOverride", none)?
+    assert c.net.language == "de-DE,de" && p.evaluate(seen)? == "[\"Client/2\",\"de-DE\"]"
+    // The next override has no language and leaves what pages see alone: a locale may be set apart from it.
+    let agent = std.json.Value.parse("{\"userAgent\":\"Client/3\"}")?
+    let _ = network_command(mut c, mut p, 0, "Network.setUserAgentOverride", agent.clone())?
+    assert c.net.language == "" && p.evaluate(seen)? == "[\"Client/3\",\"de-DE\"]"
+    // BiDi has a command for each of the two, and neither undoes the other.
+    let locale = std.json.Value.parse("{\"locale\":\"es-ES\"}")?
+    let _ = page_emulate(mut c, mut p, "emulation.setLocaleOverride", locale)?
+    let _ = page_emulate(mut c, mut p, "emulation.setUserAgentOverride", agent)?
+    assert c.net.language == "es-ES" && p.evaluate(seen)? == "[\"Client/3\",\"es-ES\"]"
+}
+
 priv fn runtime_test_cdp() -> Cdp {
     let c = Cdp {
         id: "target", config: CdpPageConfig {}, objects: Map.new(), functions: Map.new()
