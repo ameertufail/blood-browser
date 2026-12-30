@@ -104,7 +104,9 @@ priv fn post_activate(mut rt: js.Runtime, a: Activation, allowed: bool, trusted:
         }
         "label" => {
             let control = HTMLLabelElement_control(rt.host.doc, n)
-            if control.is_some() && !rt.host.doc.has_attr(control, base.atom.DISABLED) {
+            // An `<output>`, `<meter>` or `<progress>` can't be disabled, so a fieldset doesn't matter to it.
+            let off = click_disabled(rt.host.doc, control) || html_custom_control(rt.host.doc, control) && control_disabled(rt.host.doc, control)
+            if control.is_some() && !off {
                 HTMLOrSVGOrMathMLElement_focus(mut rt, control, FocusOptions {})
                 synthetic_click(mut rt, control, trusted)
             }

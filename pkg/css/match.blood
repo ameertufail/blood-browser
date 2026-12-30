@@ -333,8 +333,10 @@ priv fn test_ok(d: dom.Document, n: base.NodeId, t: TestSel, scope: base.NodeId,
         kw.POPOVER_OPEN => el.flags & dom.F_POPOVER_OPEN != 0
         kw.MODAL => el.flags & dom.F_MODAL != 0
         kw.FULLSCREEN | kw.WEBKIT_FULL_SCREEN => el.flags & dom.F_FULLSCREEN != 0
-        kw.CHECKED | kw.DEFAULT => checked(d, n, k == kw.DEFAULT)
-        kw.INDETERMINATE => name == "progress" && !has(d, n, "value")
+        kw.DEFAULT => checked(d, n, true)
+        // The DOM has both states at once, selectors only the one that shows.
+        kw.CHECKED => checked(d, n, false) && !mixed(d, n)
+        kw.INDETERMINATE => name == "progress" && !has(d, n, "value") || mixed(d, n)
         kw.IN_RANGE | kw.OUT_OF_RANGE => input && !has(d,n,"readonly") && !disabled(d, n) && range_state(d, n) == (if k == kw.IN_RANGE { 1 } else { 2 })
         kw.READ_ONLY | kw.READ_WRITE => ((input && !has(d, n, "readonly") && !has(d, n, "disabled")) || has(d, n, "contenteditable")) == (k == kw.READ_WRITE)
         kw.PLACEHOLDER_SHOWN => input && has(d, n, "placeholder") && !(attribute(d, n, "value") is .Some(v) && v != "")
@@ -574,6 +576,10 @@ priv fn checked(d: dom.Document, n: base.NodeId, original: bool) -> bool {
     if !original && el.flags & dom.F_CHECKED_DIRTY != 0 { return el.flags & dom.F_CHECKED != 0 }
     if d.atoms.text(el.name) == "option" { return has(d, n, "selected") }
     d.atoms.text(el.name) == "input" && attribute(d, n, "type") is .Some(t) && (t == "checkbox" || t == "radio") && has(d, n, "checked")
+}
+/// A checkbox that shows neither on nor off.
+priv fn mixed(d: dom.Document, n: base.NodeId) -> bool {
+    d.mixed.contains(n.ix) && d.is_element(n,base.atom.INPUT) && attribute(d,n,"type") is .Some(t) && std.text.eq_ignore_ascii_case(t,"checkbox")
 }
 priv fn validates(d: dom.Document, n: base.NodeId) -> bool {
     if has(d,n,"readonly") && !(d.is_element(n,base.atom.SELECT)) { return false }

@@ -180,6 +180,8 @@ pub struct Document {
     pub shadows: u32 = 0
     /// Elements whose `style` attribute a policy keeps from counting.
     pub unstyled: Set<u32> = Set.new()
+    /// Inputs that a script made `indeterminate`, by index. It shows only while they are checkboxes.
+    pub mixed: Set<u32> = Set.new()
     /// Small direct-mapped cache of parsed `class` attribute token lists, lazily initialized.
     priv class_cache: Vec<ClassCache> = []
 }

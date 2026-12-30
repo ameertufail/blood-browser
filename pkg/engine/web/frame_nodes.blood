@@ -41,6 +41,7 @@ priv fn import_peer(mut rt:js.Runtime, owner:base.NodeId, source:u32, n:base.Nod
     while old.is_some() && copy.is_some() {
         let flags = rt.host.parked[source].doc.at(old).flags
         rt.host.doc.nodes[copy.ix].flags |= flags & (dom.F_SCRIPT_STARTED | dom.F_SCRIPT_MADE | dom.F_CHECKED | dom.F_CHECKED_DIRTY)
+        if rt.host.parked[source].doc.mixed.contains(old.ix) { let _ = rt.host.doc.mixed.insert(copy.ix) }
         if !deep { break }
         old = rt.host.parked[source].doc.next_in(old,n)
         copy = rt.host.doc.next_in(copy,result)

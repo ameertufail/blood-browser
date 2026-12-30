@@ -210,6 +210,7 @@ pub fn Document.clone_one(mut d: Document, n: base.NodeId, owner: base.NodeId) -
     let id = src.id
     let made = add(mut d, move copy)
     if id != base.NO_ATOM { reindex_id(mut d, made, id) }
+    if d.mixed.contains(n.ix) { let _ = d.mixed.insert(made.ix) }
     if template {
         let c = add(mut d, Node { kind: .Fragment, host: made, owner })
         d.nodes[made.ix].content = c
