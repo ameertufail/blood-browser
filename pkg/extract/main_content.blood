@@ -1,8 +1,30 @@
 namespace extract
 
-priv fn noise(d: dom.Document, n: base.NodeId) -> bool {
+/// Each main element and everything around it. One pass for a whole reading: a search below every
+/// element with a telling name would go through nested wrappers again and again.
+priv fn main_path(d: dom.Document) -> Set<u32> {
+    let path: Set<u32> = Set.new()
+    for i in 0..d.nodes.len() {
+        if !(d.nodes[i].kind is .Element) { continue }
+        let at = base.NodeId { ix: i.to_u32() }
+        if d.nodes[i].name != base.atom.MAIN && attr_or(d, at, base.atom.ROLE) != "main" { continue }
+        while at.is_some() && path.insert(at.ix) {
+            // As it is shown: a slotted element stands in its slot, a shadow tree in its host. What a template holds isn't.
+            let up = css.assigned_slot(d, at)
+            if up.is_none() { up = d.nodes[at.ix].parent }
+            if up.is_none() && d.nodes[at.ix].flags & dom.F_SHADOW_ROOT != 0 { up = d.nodes[at.ix].host }
+            at = up
+        }
+    }
+    path
+}
+
+/// Whether `n` is boilerplate. `keep` is the document's `main_path`.
+priv fn noise(d: dom.Document, n: base.NodeId, keep: Set<u32>) -> bool {
     let a = d.nodes[n.ix].name
     if a == base.atom.BODY || a == base.atom.MAIN { return false }
+    // A class or ID can be about the layout or the topic, so it says nothing against these.
+    let content = a == base.atom.ARTICLE || keep.contains(n.ix)
     if a == base.atom.NAV || a == base.atom.ASIDE || a == base.atom.FOOTER { return true }
     let role: view str = attr_or(d, n, base.atom.ROLE)
     if role == "navigation" || role == "complementary" || role == "contentinfo" || role == "banner" { return true }
@@ -13,10 +35,10 @@ priv fn noise(d: dom.Document, n: base.NodeId) -> bool {
             // "has-sidebar" and "no-sidebar" say what stands beside an element, not what it is.
             if part.starts_with("has-") || part.starts_with("no-") { continue }
             for word in ["sidebar", "cookie", "breadcrumb", "newsletter", "share-buttons", "advert", "social-links", "related-posts", "navbar", "pagination", "paywall"] {
-                if part.contains(word) { return true }
+                if part.contains(word) { return !content }
             }
         }
-        if v == "ads" || v == "comments" || v == "menu" { return true }
+        if v == "ads" || v == "comments" || v == "menu" { return !content }
     }
     false
 }
@@ -33,7 +55,7 @@ priv struct Score {
 /// Aggregate on the way back up, rather than rescanning the text for every candidate.
 /// Unknown wrappers need substantial prose; ambiguous short pages stay whole.
 priv fn main_node(d: dom.Document, st: Option<view css.Styles>, root: base.NodeId, tags: [Tag], known: [ClassFlag]) -> base.NodeId {
-    let r = Reader { at: root, prune: true }
+    let r = Reader { at: root, prune: true, keep: main_path(d) }
     let stack: Vec<Score> = [Score {}]
     let best = root
     let high: f64 = 0.0

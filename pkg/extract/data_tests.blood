@@ -154,6 +154,28 @@ test "selective reading values prose over link lists, but not a tiny teaser over
     assert text(short, .None, o).contains("actual post")
 }
 
+test "a class or ID name takes neither the main element nor an article out of the reading" {
+    let o = Options { main_only: true }
+    let rest = "<div class=footer-widgets><p>Trail Notes is a small team that has written about walking since 1998. We print a yearly guide, run a mailing list and answer letters from readers. Write to us about broken gates and missing signs.</p></div>"
+    let story = "The path follows the river for six miles and climbs to the old mill. Bring water, good shoes and a paper map, since phones lose signal in the valley. The last bus back leaves the mill at five."
+    for wrap in ["<div class=content-sidebar-wrap><main>", "<div id=menu><div class=cookie-page><main class=newsletter>", "<div class=content-sidebar-wrap><div role=main class=paywall>", "<article class='post category-cookies'>"] {
+        let d = page("$wrap<h1>River walk</h1><p>$story</p><div class=sidebar><article>Side story</article></div><ul class=related-posts><li><article>Next walk</article></ul></article></main></div></div>$rest")
+        assert text(d, .None, o) == "River walk\n\n$story"
+        assert markdown(d, .None, o) == "# River walk\n\n$story\n"
+    }
+    // The wrapper can be in the shadow tree whose slot shows the main element.
+    let d = page("<my-page><template shadowrootmode=open><div class=content-sidebar-wrap><slot></slot></div></template><main><h1>River walk</h1><p>$story</p></main></my-page>$rest")
+    assert text(d, .None, o) == "River walk\n\n$story"
+    // A main element that only waits in a template protects nothing around it.
+    let d = page("<div class=cookie-banner><template><main></main></template>$rest</div><p>Short post</p>")
+    assert text(d, .None, o).contains("Short post")
+    let d = page("<div class=content-sidebar-wrap><main><p>$story</p><p><a href='/map'>Map</a></p></main></div>")
+    assert links(d, .None, o).len() == 1
+    // The tag and the role still count.
+    let d = page("<main><p>$story</p><aside><article>Side story</article></aside><article role=complementary>Card</article></main>")
+    assert text(d, .None, o) == story
+}
+
 test "links compare numeric ports before deciding origin and duplicates" {
     let d = page("<a href='https://example.org:0443/tea'>First</a><a href='/tea'>Second</a>")
     let ls = links(d, .None, Options {})
