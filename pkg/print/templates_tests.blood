@@ -1,0 +1,66 @@
+namespace print
+
+priv fn template_options(header: str, footer: str) -> Options {
+    Options {
+        paper:Paper {},title:"Doc & Title",header_footer:true
+        templates:Templates { header:base.own(header),footer:base.own(footer),url:"https://example.test/",date:"12/28/26, 9:01 AM" }
+    }
+}
+
+/// The characters that `p` has glyphs of, in hexadecimal.
+priv fn template_glyphs(p: Pdf) -> Vec<str> {
+    let out: Vec<str> = []
+    for sub in p.fonts { for g in sub.glyphs { out.push(g.unicode.clone()) } }
+    out
+}
+
+test "a PDF header and footer template show the document's values and each page's number" {
+    let o = template_options("<b class='x title'>old</b><i class=url></i><i class=date></i>","<style>p{margin:0}</style><p>P <span class=pageNumber></span> of <span class=totalPages></span></p>")
+    let made = template(o)
+    assert made.len() == 1
+    let header = made[0].doc.nodes[made[0].doc.find(made[0].doc.root,base.atom.BODY).ix].first
+    assert made[0].doc.text_content(header) == "Doc & Titlehttps://example.test/12/28/26, 9:01 AM"
+    let db = fonts.FontDb.new()
+    let p = empty_pdf()
+    let s = ""
+    draw_template(mut p,mut s,mut db,mut made[0],o,3,47)
+    let glyphs = template_glyphs(p)
+    for wanted in ["0050","0033","0034","0037","0044"] { assert glyphs.contains(wanted) }
+    // The digits that only stood in for the numbers aren't drawn.
+    assert !glyphs.contains("0035")
+    draw_template(mut p,mut s,mut db,mut made[0],o,5,47)
+    assert template_glyphs(p).contains("0035")
+}
+
+test "a PDF footer template ends at the bottom of the sheet" {
+    let o = template_options("","<div style='width:100%;height:10px'></div>")
+    let made = template(o)
+    let db = fonts.FontDb.new()
+    let t = template_layout(made[0],mut db,o.paper)
+    let footer = made[0].doc.nodes[made[0].doc.find(made[0].doc.root,base.atom.BODY).ix].last
+    let r = t.page_rect(t.of_node[footer.ix])
+    assert r.w == 816.0 && std.f32.abs(r.bottom()-1056.0) < 0.1
+    assert r.h > 10.0 && r.h < 38.4
+}
+
+test "PDF templates need the option, some text and a margin" {
+    let o = template_options("<span></span>","<span></span>")
+    o.header_footer = false
+    assert template(o).is_empty()
+    o.header_footer = true
+    assert template(o).len() == 1
+    o.paper.margin.t = 0.0
+    o.paper.margin.b = 0.0
+    assert template(o).is_empty()
+    assert template(template_options("","")).is_empty()
+}
+
+test "a blank PDF template replaces the default title and leaves the page numbers" {
+    let o = template_options("<span></span>","")
+    let db = fonts.FontDb.new()
+    let p = empty_pdf()
+    let s = ""
+    furniture(mut p,mut s,mut db,o,1,2)
+    let glyphs = template_glyphs(p)
+    assert !glyphs.contains("0044") && glyphs.contains("002F")
+}
