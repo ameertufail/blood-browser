@@ -109,7 +109,7 @@ priv fn ahead(mut h: Host, more: [u8], finish: bool) {
     if a.bytes != 0 && !more.is_empty() { a.parser.feed(mut a.doc, more) }
     a.bytes = h.view.spec.fed.saturating_add(1)
     if finish { a.parser.finish() }
-    while a.parser.run(mut a.doc) is .Script(_) {}
+    while a.parser.run(mut a.doc) is .Custom | .Script(_) {}
     for i in a.seen..a.doc.nodes.len() {
         let n = base.NodeId { ix: i.to_u32() }
         if !(a.doc.at(n).kind is .Element) || !connected(a.doc, n) { continue }
