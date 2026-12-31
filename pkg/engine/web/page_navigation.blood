@@ -35,7 +35,7 @@ priv fn pending_navigation(mut p: Page) -> bool {
         // reload(), history.go(0) and assigning the current URL ask for a
         // new document. Only skip a periodic self-refresh, not an immediate
         // one. A script that keeps reloading still hits MAX_REFRESHES.
-        if p.host.view.refresh is .Some(r) && r.0 <= REFRESH_SECONDS && (r.0 == 0.0 || r.1 != p.host.doc.url) {
+        if p.host.view.refresh is .Some(r) && r.0 <= REFRESH_SECONDS && (r.0 <= 0.0 || r.1 != p.host.doc.url) {
             target = .Some((r.1.clone(), r.2.clone()))
         }
     }

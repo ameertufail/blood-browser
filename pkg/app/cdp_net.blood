@@ -30,6 +30,8 @@ priv struct ReqRec {
     taken: bool = false
     offset: u64 = 0
     streaming: bool = false
+    /// A reload never sends it again: a client edited it, or its document is no longer what a reload is for.
+    once: bool = false
 }
 
 priv struct NetLog {
@@ -392,6 +394,7 @@ priv fn request_started(mut c: Cdp, mut p: web.Page, id: net.ReqId, req: net.Req
     let is_nav = false
     let redirect = ",\"redirectHasExtraInfo\":false"
     let doc_url = c.frames[0].url.clone()
+    let once = false
     if c.nav is .Some(n) && n.req == raw {
         is_nav = true
         loader = n.loader.clone()
@@ -402,6 +405,7 @@ priv fn request_started(mut c: Cdp, mut p: web.Page, id: net.ReqId, req: net.Req
         c.net.reqs.for_each { k, r => if r.id == n.loader { old = .Some(k) } }
         if old is .Some(k) {
             if c.net.reqs.remove(k) is .Some(r) {
+                once = r.once
                 if r.head is .Some(h) { redirect = ",\"redirectHasExtraInfo\":${h.wire.is_some()},\"redirectResponse\":${response_json(h, 0, r.started)}" }
             }
         }
@@ -424,6 +428,7 @@ priv fn request_started(mut c: Cdp, mut p: web.Page, id: net.ReqId, req: net.Req
     }
     if !is_nav && c.net.reqs.get_view(raw) is .Some(old) && old.head is .Some(h) {
         name = old.id.clone()
+        once = old.once
         redirect = ",\"redirectHasExtraInfo\":false,\"redirectResponse\":${response_json(h, 0, old.started)}"
     }
     let kind = kind_of(req.dest)
@@ -457,7 +462,7 @@ priv fn request_started(mut c: Cdp, mut p: web.Page, id: net.ReqId, req: net.Req
         c.emit_in(frame, .Network, "Network.requestWillBeSent", "{\"requestId\":\"$name\",\"loaderId\":\"$network_loader\",\"documentURL\":${q(doc_url)},\"request\":$rj,\"timestamp\":${num(started)},\"wallTime\":${num(at / 1000.0)},\"initiator\":$initiator$redirect,\"type\":\"$network_kind\"$frame_field${if req.from_css { ",\"fromStyle\":true" } else { "" }},\"hasUserGesture\":false}")
     }
     let intercept = c.wanted(.Fetch) && c.fetch.patterns.any({ x => x.response && (x.kind == "" || x.kind == kind) && glob(x.url, req.url) })
-    let rec = ReqRec { started, intercept, id: name.clone(), frame, loader, url: req.url.clone(), kind: kind.clone(), req: req.clone(), body: std.bytes.Bytes.new() }
+    let rec = ReqRec { started, intercept, once, id: name.clone(), frame, loader, url: req.url.clone(), kind: kind.clone(), req: req.clone(), body: std.bytes.Bytes.new() }
     c.net.reqs.insert(raw, move rec)
     if !held { return }
     let blocked = false

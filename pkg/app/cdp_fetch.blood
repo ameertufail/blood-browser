@@ -234,9 +234,12 @@ priv fn continue_request(mut c: Cdp, mut p: web.Page, id: net.ReqId, old: net.Re
     req.headers.retain { h => !std.text.eq_ignore_ascii_case(h.name, "referer") && !std.text.eq_ignore_ascii_case(h.name, "content-length") && !std.text.eq_ignore_ascii_case(h.name, "cookie") }
     strip_redirect_fields(mut req)
     let kept = req.clone()
+    // The record has only the edited request, and a reload should send the page's own.
+    let edited = j_has(v, "url") || j_has(v, "method") || j_has(v, "headers") || j_has(v, "postData")
     edit(mut c.net.reqs, id.raw, { mut r =>
         r.paused = ""
         r.req = kept.clone()
+        r.once = r.once || edited
         r.intercept = j_bool(v, "interceptResponse", r.intercept)
     })
     go_on(mut c, mut p, id, .Some(req))

@@ -36,8 +36,8 @@ priv struct FrameRec {
     by: u32 = 0
     /// The registration of a service worker.
     service: u32 = NONE_IX
-    /// Where it goes next, and when.
-    go: Option<(u64, str, web.NavigationSource)> = .None
+    /// Where it goes next, and when; whether that repeats the POST that brought its document.
+    go: Option<(u64, str, web.NavigationSource, bool)> = .None
 }
 
 /// A service worker that ended with the page it ran beside, while its registration goes on. For clients it's still

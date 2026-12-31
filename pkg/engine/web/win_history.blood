@@ -104,7 +104,7 @@ priv fn history_write(mut rt: js.Runtime, move url: str, data: js.Value, replace
     drop_state(mut rt)
     rt.host.platform.realm.nav.state = .Some(rt.root(data))
     rt.host.doc.url = move url
-    rt.host.view.scripts.moves = rt.host.view.scripts.moves.wrapping_add(1)
+    rt.host.view.scripts.moves = rt.host.view.scripts.moves.wrapping_add(2)
 }
 
 priv fn hash_event(mut rt: js.Runtime, old: str) {
@@ -153,7 +153,7 @@ priv fn reload_document(mut rt: js.Runtime) {
     if !may_navigate_target(mut rt.host, rt.host.nav_source(), rt.host.at) { return }
     let url = rt.host.doc.url.clone()
     if !(navigate_turn(mut rt, NavAsk { kind: .Reload, url: url.clone() }) ?? false) { return }
-    rt.host.view.refresh = .Some((0.0, move url, navigation_source(rt.host)))
+    rt.host.view.refresh = .Some((-1.0, move url, navigation_source(rt.host)))
     rt.host.view.arrival = .Reload
 }
 
