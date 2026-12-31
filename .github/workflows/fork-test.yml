@@ -1,0 +1,112 @@
+name: Fork test
+# Several fixes together. Starts only on a push to test-bugs.
+on:
+  push:
+    branches: ['test-bugs']
+permissions:
+  contents: read
+concurrency:
+  group: fork-six
+  cancel-in-progress: true
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    name: ${{ matrix.lane }}
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [check, inventory, heavy-1, heavy-2, heavy-3, heavy-4, heavy-5, heavy-6, heavy-7, heavy-8, heavy-9, heavy-10, heavy-11, heavy-12, heavy-13, heavy-14, heavy-15, light-1, light-2]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: packaging/ci/provision-compiler-memory.sh
+      - name: Tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          packaging/ci/install-runner-deps.sh clang lld fonts-liberation
+          ./install.sh toolchain
+      - name: Run
+        shell: bash
+        env:
+          LANE: ${{ matrix.lane }}
+          BLOOD_TEST_COHORT: 1
+          BLOOD_TEST_VM: 1
+          BLOOD_QUERY_V2_COLD: 1
+          BLOOD_NO_VERDICT_CACHE: 1
+        run: |
+          set +e
+          export PATH="$HOME/.blood/bin:$PATH"
+          unit() { BLOOD_QUERY_V2_COLD=1 python3 packaging/ci/blood_test_shard.py --heavy-count 15 --light-count 2 "$@"; }
+          readable() { python3 - "$1" <<'PY'
+          import os,subprocess,sys
+          sys.path.insert(0,'packaging/ci'); import blood_test_shard as b
+          n=b.plan(b.blood_json("map","--kind","test","--all","--limit","100000"),15,2)[b.shard_index(sys.argv[1],15,2)]
+          print(len(n),'tests, first and last:',n[0],'|',n[-1],flush=True)
+          sys.exit(subprocess.run(["sudo","-E","systemd-run","--scope","-q",f"--uid={os.getuid()}",f"--gid={os.getgid()}","-p","MemoryMax=13G","-p","MemorySwapMax=22G","env","PATH="+os.environ["PATH"],"HOME="+os.environ["HOME"],"timeout","-k","20","50m","blood","test","--all-reaching","--exact","--no-color",*[x for k in n for x in ("-k",k)]],env=dict(os.environ,BLOOD_QUERY_V2_COLD="1")).returncode)
+          PY
+          }
+          case "$LANE" in
+            check) blood check ;;
+            inventory) python3 -B packaging/ci/test/blood_test_shard_test.py && unit --inventory ;;
+            *) readable "$LANE" ;;
+          esac > o.txt 2>&1
+          code=$?
+          tail -200 o.txt
+          say() { printf '::%s::%s %s\n' "$1" "$LANE" "$(cut -c1-330 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}')"; }
+          if [ $code = 0 ]; then tail -2 o.txt | say notice
+          else grep -iE -B2 -A7 '^refused|rejected|^error|fail cases|^fail|timed? ?out|exceeded|panic|assert' o.txt | head -60 | say error; tail -6 o.txt | say error; fi
+          exit $code
+  program:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: packaging/ci/provision-compiler-memory.sh
+      - name: Build
+        shell: bash
+        run: |
+          set -o pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld fonts-liberation binutils imagemagick poppler-utils >/dev/null
+          export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
+          BLOOD_QUERY_V2_COLD=1 ./install.sh build 2>&1 | tee b.txt | tail -30 || { grep -E -A1 'rejected|^error|^ *-->' b.txt | head -9 | cut -c1-300 | sed 's/^/::error::/'; exit 1; }
+          echo "::notice::BUILT $("$HOME/.local/bin/blood-browser" version | head -1)"
+      - name: Program tests
+        shell: bash
+        run: |
+          B="$HOME/.local/bin/blood-browser"; bad=0
+          t() { # NAME SECONDS COMMAND...
+            n=$1 s=$2; shift 2
+            if timeout -k 5 "$s" "$@" >"$n.txt" 2>&1; then echo "::notice::PASS $n: $(tail -1 "$n.txt" | cut -c1-200)"
+            else bad=1; echo "::group::$n"; tail -150 "$n.txt"; echo "::endgroup::"; printf '::error::FAIL %s: %s\n' "$n" "$(grep -vE '^\s*$' "$n.txt" | tail -14 | cut -c1-260 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}')"; fi
+          }
+          t rpc 30 python3 tests/mcp/rpc.py "$B"
+          t mcpsetup 420 tests/mcp/setup.sh
+          t mcp 300 tests/mcp/run "$B"
+          t smoke 300 node tests/smoke/smoke.mjs "$B" --js
+          t service 300 python3 tests/service/check.py "$B"
+          t usecases 400 tests/usecases/run --bin "$B" --jobs 4
+          t webdriver 200 python3 tests/webdriver/native.py "$B"
+          export PUPPETEER_SKIP_DOWNLOAD=1 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+          t agent 300 tests/agent/run "$B"
+          exit $bad
+      - name: Browser client tests
+        if: always()
+        shell: bash
+        run: |
+          B="$HOME/.local/bin/blood-browser"; bad=0; export PUPPETEER_SKIP_DOWNLOAD=1 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+          t() { n=$1 s=$2; shift 2
+            if timeout -k 5 "$s" "$@" >"$n.txt" 2>&1; then echo "$n: $(tail -1 "$n.txt" | cut -c1-120)" >> /tmp/good
+            else bad=1; echo "::group::$n"; tail -150 "$n.txt"; echo "::endgroup::"; printf '::error::FAIL %s: %s\n' "$n" "$(grep -E 'FAIL|rror|total|unexpected|now right' "$n.txt" | tail -14 | cut -c1-260 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}')"; fi; }
+          t boxes 120 node tests/boxes/run.mjs "$B"
+          t setup 200 npm ci --prefix tests/cdp --ignore-scripts --no-audit --no-fund
+          cd tests/cdp; t all 420 node run.mjs --browser "$B" --jobs 4
+          for f in download key focus select pdf drag; do t "$f" 120 node run.mjs --browser "$B" --filter "$f"; done
+          for f in intercept storage-replication; do t "$f" 150 node run.mjs --browser "$B" --lib "$f"; done
+          printf '::notice::PASS %s\n' "$(awk '{printf "%s%%0A",$0}' /tmp/good)"
+          exit $bad
