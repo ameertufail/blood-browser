@@ -786,3 +786,65 @@ t('focus select preserves email and number input actions', async ({ page, eq }) 
   await page.click('#n'); await page.keyboard.type('7');
   eq(await page.inputValue('#n'), '7');
 });
+
+t('user-opened sandbox tabs stay separate from script popups', async ({ page, context, base, eq }) => {
+  await page.goto(base + '/');
+  await page.setContent(`<iframe sandbox="allow-scripts allow-popups" srcdoc='<a target="_blank" href="${base}/second">go</a>'></iframe>`);
+  const link = page.frames()[1].locator('a');
+  let popups = 0;
+  page.on('popup', () => ++popups);
+  for (const options of [{ button: 'middle' }, { modifiers: ['Control'] }, {}]) {
+    const [tab] = await Promise.all([context.waitForEvent('page'), link.click(options)]);
+    await tab.waitForLoadState();
+    eq(tab.url(), base + '/second');
+    eq(await tab.evaluate(() => window.opener === null), true);
+    const popup = !options.button && !options.modifiers;
+    eq((await tab.opener()) === page, popup);
+    eq(popups, popup ? 1 : 0);
+    await tab.close();
+  }
+});
+
+t('sandbox popup requests and documents use the opening frame referrer', async ({ page, context, base, eq }) => {
+  await page.goto(base + '/');
+  await page.setContent('<iframe sandbox="allow-scripts allow-same-origin allow-popups" src="/popup"></iframe>');
+  const child = page.frames()[1];
+  for (const quiet of [false, true]) {
+    const [tab] = await Promise.all([
+      context.waitForEvent('page'),
+      child.evaluate(quiet => {
+        if (quiet) window.open('/headers', '_blank', 'noreferrer');
+        else {
+          const link = document.querySelector('#blank');
+          link.href = '/headers';
+          link.click();
+        }
+      }, quiet),
+    ]);
+    await tab.waitForLoadState();
+    const expected = quiet ? '' : base + '/popup';
+    eq(JSON.parse(await tab.textContent('#h')).referer ?? '', expected);
+    eq(await tab.evaluate(() => document.referrer), expected);
+    await tab.close();
+  }
+});
+
+t('sandbox dialogs require allow-modals even with a dialog listener', async ({ page, base, eq }) => {
+  await page.goto(base + '/');
+  const dialogs = [];
+  page.on('dialog', d => {
+    dialogs.push(d.type());
+    return d.accept(d.type() === 'prompt' ? 'Jo' : undefined);
+  });
+  for (const allow of [false, true]) {
+    await page.setContent(`<iframe sandbox="allow-scripts allow-same-origin${allow ? ' allow-modals' : ''}" src="/dialogs"></iframe>`);
+    const child = page.frames()[1];
+    await child.click('#a');
+    eq(await child.evaluate(() => window.done), 1);
+    await child.click('#c');
+    const confirmed = await child.evaluate(() => window.r);
+    await child.click('#p');
+    const answer = await child.evaluate(() => window.r);
+    eq([dialogs, confirmed, answer], allow ? [['alert', 'confirm', 'prompt'], true, 'Jo'] : [[], false, null]);
+  }
+});
