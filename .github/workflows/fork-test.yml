@@ -1,0 +1,75 @@
+name: Fork test
+# Several fixes together. Starts only on a push to test-bugs.
+on:
+  push:
+    branches: ['test-each']
+permissions:
+  contents: read
+concurrency:
+  group: fork-seven-c
+  cancel-in-progress: true
+jobs:
+  program:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: 554
+            sha: 9ce53f06407a2df567d9f49fecc2ae03f8074dae
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.sha }}
+      - run: packaging/ci/provision-compiler-memory.sh
+      - name: Build
+        shell: bash
+        run: |
+          set -o pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld fonts-liberation binutils imagemagick poppler-utils >/dev/null
+          export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
+          BLOOD_QUERY_V2_COLD=1 ./install.sh build 2>&1 | tee b.txt | tail -30 || { grep -E -A1 'rejected|^error|^ *-->' b.txt | head -9 | cut -c1-300 | sed 's/^/::error::/'; exit 1; }
+          echo "::notice::BUILT $("$HOME/.local/bin/blood-browser" version | head -1)"
+      - name: Program tests
+        shell: bash
+        run: |
+          B="$HOME/.local/bin/blood-browser"; bad=0
+          t() { # NAME SECONDS COMMAND...
+            n=$1 s=$2; shift 2
+            if timeout -k 5 "$s" "$@" >"$n.txt" 2>&1; then echo "::notice::PASS $n: $(tail -1 "$n.txt" | cut -c1-200)"
+            else bad=1; echo "::group::$n"; tail -150 "$n.txt"; echo "::endgroup::"; printf '::error::FAIL %s: %s\n' "$n" "$(grep -vE '^\s*$' "$n.txt" | tail -14 | cut -c1-260 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}')"; fi
+          }
+          t rpc 30 python3 tests/mcp/rpc.py "$B"
+          t mcpsetup 420 tests/mcp/setup.sh
+          t mcp 300 tests/mcp/run "$B"
+          t smoke 300 node tests/smoke/smoke.mjs "$B" --js
+          t service 300 python3 tests/service/check.py "$B"
+          t usecases 400 tests/usecases/run --bin "$B" --jobs 4
+          t webdriver 200 python3 tests/webdriver/native.py "$B"
+          export PUPPETEER_SKIP_DOWNLOAD=1 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+          t agent 300 tests/agent/run "$B"
+          exit $bad
+      - name: Browser client tests
+        if: always()
+        shell: bash
+        run: |
+          B="$HOME/.local/bin/blood-browser"; bad=0; export PUPPETEER_SKIP_DOWNLOAD=1 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+          t() { n=$1 s=$2; shift 2
+            if timeout -k 5 "$s" "$@" >"$n.txt" 2>&1; then echo "$n: $(tail -1 "$n.txt" | cut -c1-120)" >> /tmp/good
+            else bad=1; echo "::group::$n"; tail -150 "$n.txt"; echo "::endgroup::"; printf '::error::FAIL %s: %s\n' "$n" "$(grep -E 'FAIL|rror|total|unexpected|now right' "$n.txt" | tail -14 | cut -c1-260 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}')"; fi; }
+          t boxes 120 node tests/boxes/run.mjs "$B"
+          t setup 200 npm ci --prefix tests/cdp --ignore-scripts --no-audit --no-fund
+          cd tests/cdp; t all 420 node run.mjs --browser "$B" --jobs 4
+          for f in download key focus select pdf drag; do t "$f" 120 node run.mjs --browser "$B" --filter "$f"; done
+          for f in intercept storage-replication; do t "$f" 150 node run.mjs --browser "$B" --lib "$f"; done
+          printf '::notice::PASS %s\n' "$(awk '{printf "%s%%0A",$0}' /tmp/good)"
+          exit $bad
+      - name: Names of the failures
+        if: always()
+        shell: bash
+        run: |
+          grep -hE '^ *(FAIL|✗|✘|not ok|× )|AssertionError|expected|actual' *.txt 2>/dev/null | sort -u | head -40 | cut -c1-400 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0} END{print ""}' | sed 's/^/::notice::NAMES ${{ matrix.name }} /'
