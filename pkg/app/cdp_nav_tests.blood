@@ -238,7 +238,7 @@ test "a reload repeats the POST of the document until replaceState" {
     assert sent.referrer == "https://other.test/form" && sent.referer_policy == "origin"
 
     // A script's comes from the document. A fragment changes nothing.
-    for (code, method) in [("location.reload()", "POST"), ("location.hash = 'part'; location.reload()", "POST"), ("location.href = '/post'", "GET"),
+    for (code, method) in [("location.reload()", "POST"), ("location.hash = 'part'; location.reload()", "POST"), ("location.href = '/post'", "GET"), ("navigation.reload()", "GET"),
                            ("history.replaceState(null, '', location.href); location.reload()", "GET")] {
         let _ = p.evaluate("$code; 1")?
         page_wishes(mut c, mut p)
@@ -246,6 +246,86 @@ test "a reload repeats the POST of the document until replaceState" {
         assert next.method == method && next.body.is_empty() == (method == "GET")
         assert next.referrer.starts_with(url)
         assert next.url.starts_with(url)
+    }
+}
+
+test "a reload after a failed navigation or by a refresh is a GET" {
+    let url = "https://a.test/post"
+    let c = Cdp {
+        id: "target", config: CdpPageConfig {}, objects: Map.new(), functions: Map.new()
+        net: NetLog { reqs: Map.new() }, streams: Map.new(), cover: Coverage { used: Set.new() }
+        trace: Trace { events: std.bytes.Bytes.new(), before: Map.new() }, tx: std.bytes.Bytes.new(), rng: 0
+    }
+    c.started = true
+    c.frames.push(FrameRec { doc: 0, id: "target", loader: "first", url: url.clone() })
+    c.frames[0].seen = Steps { commit: true, dom: true, load: true }
+    c.net.reqs.insert(1, ReqRec { id: "first", frame: 0, loader: "first", url: url.clone(), kind: "Document"
+        req: net.Request { url: url.clone(), method: "POST", body: [1] }, body: std.bytes.Bytes.new() })
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    let _ = p.set_content("<p>posted", url)
+    p.wait(.Load, 2000)?
+    p.host.io.tap.mode = .Hold
+
+    // A refresh that was waiting while a client's reload came to nothing.
+    let _ = p.evaluate("location.href = location.href; 1")?
+    p.host.view.arrival = .Reload
+    page_wishes(mut c, mut p)
+    assert last_held(p).method == "GET"
+    let _ = p.evaluate("location.reload(); 1")?
+    page_wishes(mut c, mut p)
+    assert last_held(p).method == "POST"
+
+    // The same address, but nobody knows what was sent there last.
+    nav_failed(mut c, mut p, "net::ERR_EMPTY_RESPONSE")
+    assert c.unreached == url
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let _ = page_domain(mut c, mut p, 0, 0, "Page.reload", std.json.Value.parse("{}")?)?
+    }
+    let sent = last_held(p)
+    assert sent.url == url && sent.method == "GET" && sent.body.is_empty()
+    let _ = p.evaluate("location.reload(); 1")?
+    page_wishes(mut c, mut p)
+    assert last_held(p).method == "GET"
+}
+
+/// What a reload of the first frame would send.
+priv fn reload_method(c: Cdp, mut p: web.Page) -> str {
+    let req = net.Request { url: "https://a.test/post" }
+    repeat_post(c, mut p, 0, mut req)
+    req.method.clone()
+}
+
+test "a POST that a client edited, or that a failed frame load came after, is not repeated" {
+    for how in ["edited", "refused", "failed"] {
+        let c = Cdp {
+            id: "target", config: CdpPageConfig {}, objects: Map.new(), functions: Map.new()
+            net: NetLog { reqs: Map.new() }, streams: Map.new(), cover: Coverage { used: Set.new() }
+            trace: Trace { events: std.bytes.Bytes.new(), before: Map.new() }, tx: std.bytes.Bytes.new(), rng: 0
+        }
+        c.frames.push(FrameRec { doc: 0, id: "target", loader: "first", url: "https://a.test/post" })
+        let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: false, visuals: false })
+        defer p.close()
+        let post = net.Request { url: "https://a.test/post", method: "POST", body: [1], dest: .Document }
+        c.net.reqs.insert(1, ReqRec { id: "first", frame: 0, loader: "first", url: "https://a.test/post", kind: "Document", req: post.clone(), body: std.bytes.Bytes.new() })
+        let id = net.ReqId { raw: 1 }
+        // Letting it go on as it was changes nothing.
+        continue_request(mut c, mut p, id, post, std.json.Value.parse("{}")?)?
+        assert reload_method(c, mut p) == "POST"
+        if how == "edited" {
+            continue_request(mut c, mut p, id, post, std.json.Value.parse("{\"postData\":\"eA==\"}")?)?
+            assert reload_method(c, mut p) == "GET"
+            // Nor is what a redirect made of it.
+            let head = net.Head { url: "https://a.test/post", status: 307, status_text: "", protocol: "h2", redirected: false, headers: [] }
+            record_redirect(mut c, id, head)
+            request_started(mut c, mut p, id, post, false, 0.0)
+        } else if how == "refused" {
+            c.refused_frame(0, "https://b.test/", "second")
+        } else {
+            c.frames[0].pending_request = 9
+            finish_frame_request(mut c, mut p, net.ReqId { raw: 9 }, .None)
+        }
+        assert reload_method(c, mut p) == "GET"
     }
 }
 

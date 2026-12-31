@@ -346,6 +346,7 @@ pub struct View {
     /// Loads that hold back this document's `load` event.
     pub pending: u32 = 0
     /// Where the page goes by itself: seconds, absolute URL and initiator.
+    /// Less than 0 seconds: at once, and it is this document again, with the POST that brought it.
     pub refresh: Option<(f64, str, NavigationSource)> = .None
     /// What `<meta http-equiv=refresh>` or the `Refresh` header asks for. It counts from the end of the load.
     pub declared: Option<(f64, str, NavigationSource)> = .None

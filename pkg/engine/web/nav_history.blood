@@ -343,6 +343,7 @@ pub fn Navigation_reload(mut rt: js.Runtime, options: NavigationReloadOptions) -
     // A lazy frame that hasn't loaded yet has nothing to load again.
     if go && !rt.host.view.asleep {
         if !state.is_undefined() { let _ = try keep_state(mut rt, state) }
+        // Unlike `location.reload()` this never sends a form again.
         rt.host.view.refresh = .Some((0.0, move url, navigation_source(rt.host)))
         rt.host.view.arrival = .Reload
     }
