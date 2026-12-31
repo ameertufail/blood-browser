@@ -227,7 +227,9 @@ including the combined render:
 image or initial request is not a script timeout. If the hard deadline wins,
 normal timeout handling applies; there is no guarantee of a partial result
 from a worker killed by the supervisor. Set the hard deadline high enough
-for network time, script time and encoding.
+for network time, script time and encoding. With several URLs on the command
+line, a page gets two seconds after its deadline to hand over what it has
+before it is killed.
 
 ```sh
 blood-browser markdown --settle-ms 150 --html '<p>Already here</p><script>function f(){Promise.resolve().then(f)} f()</script>'

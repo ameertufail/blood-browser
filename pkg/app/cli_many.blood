@@ -13,6 +13,13 @@ priv fn as_output(end: End) -> Output {
 /// For `--console`: a page's own process gives up at the deadline too, and then needs a moment to say what happened.
 priv const CONSOLE_GRACE: u64 = 2_000_000_000
 
+/// A page whose time is up still hands over what it has, or says what it was waiting for.
+/// This is how long a batch waits for that before it gives up on the page.
+priv const BATCH_GRACE: u64 = 2_000_000_000
+
+/// When a batch gives up on a page given out at `start`.
+priv fn batch_deadline(job: Job, start: u64) -> u64 { start + job.timeout_ms * 1_000_000 + BATCH_GRACE }
+
 priv enum BatchStep { Print(Finished), GiveUp, Wait }
 
 /// What to do after page `done`. Results that are in come before giving up: once every slot is empty,
@@ -76,7 +83,7 @@ priv fn wait_page(b: Batch, mut p: Pool, mut poller: std.sys.Poller, mut next: u
             job.url = b.urls[next].clone()
             next += 1
             if job.console { p.workers[slot].grace = CONSOLE_GRACE }
-            p.give(mut poller, slot, next, job.encode(), std.perf.now_ns() + job.timeout_ms * 1_000_000)
+            p.give(mut poller, slot, next, job.encode(), batch_deadline(job, std.perf.now_ns()))
         }
         match move batch_step(mut p, done) {
             .Print(f) => return .Ok(move f)

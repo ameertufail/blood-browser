@@ -135,4 +135,12 @@ export function errors({site,add,api,cli,serviceURL}) {
       [{code:'protocol_error',message:'the server did not answer with HTTP'},'2',broken,broken]);
     assert(!('status' in failed));
   });
+  // A page that never ends gives what it has, as it does on its own.
+  add('exit/batch-stuck',async()=>{
+    const c = await cli(['text','-j','1','--timeout','300','data:text/html,<p>A<script>for(;;);</script>','data:text/html,<p>B']);
+    assert.equal(c.code,0,c.stderr);
+    const [stuck,next] = c.stdout.toString().trim().split('\n').map(line=>JSON.parse(line));
+    assert.deepEqual([stuck.content,next.content],['A','B']);
+    assert(stuck.notes.includes('page did not settle'),JSON.stringify(stuck.notes));
+  });
 }
