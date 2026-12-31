@@ -401,6 +401,43 @@ priv fn runs_back(c: Ctx, b: u32) -> u8 {
     (if left { 1u8 } else { 0 }) | (if top { 2u8 } else { 0 })
 }
 
+/// Where the hanging spaces of a line begin, on the side where they stand. The other sides have no limit.
+/// `down`: the line runs down or up the page.
+priv fn hang_edges(l:Line,down:bool) -> base.Edges {
+    let far = std.f32.INFINITY
+    let e = base.Edges { t:-far,r:far,b:far,l:-far }
+    if l.hang > 0.0 {
+        if down { e.b = l.y + l.h - l.hang } else { e.r = l.x + l.w - l.hang }
+    } else if l.hang < 0.0 {
+        if down { e.t = l.y - l.hang } else { e.l = l.x - l.hang }
+    }
+    e
+}
+
+/// How far the text and inline boxes on the lines of `b` reach without hanging spaces. Their own rectangles
+/// keep those, for client rects. Only blocks with such a line add anything.
+priv fn unhung(c:Ctx,b:u32,mut out:Map<u32,base.Edges>) {
+    let from = c.t.boxes[b].lines_from
+    let to = c.t.boxes[b].lines_to
+    let any = false
+    for i in from..to { if c.t.lines[i].hang != 0.0 { any = true; break } }
+    if !any { return }
+    let down = c.turned(b)
+    for i in from..to {
+        let line = c.t.lines[i]
+        let edge = hang_edges(line,down)
+        for j in line.from..line.to {
+            let f = c.t.frags[j]
+            if !(c.t.boxes[f.box].kind is .Text | .Inline) { continue }
+            let r = base.Edges { t:fmax(f.y,edge.t),r:fmin(f.x + f.w,edge.r),b:fmin(f.y + f.h,edge.b),l:fmax(f.x,edge.l) }
+            if out.get_view(f.box) is .Some(e) {
+                r = base.Edges { t:fmin(r.t,e.t),r:fmax(r.r,e.r),b:fmax(r.b,e.b),l:fmin(r.l,e.l) }
+            }
+            out.insert(f.box,r)
+        }
+    }
+}
+
 /// Scrolling reveals the end padding beyond the in-flow content. Measure
 /// the normal positions, not relative offsets, absolutely positioned boxes
 /// or overflow propagated through an intermediate child. The postorder
@@ -413,12 +450,14 @@ priv fn padded_extent(mut c:Ctx,b:u32) -> base.Point {
     let end_y:f32 = 0.0
     let low_x = c.t.boxes[b].w - bd.r
     let low_y = c.t.boxes[b].h - bd.b
+    let down = c.turned(b)
     for i in c.t.boxes[b].lines_from..c.t.boxes[b].lines_to {
         let line = c.t.lines[i]
-        end_x = fmax(end_x,line.x + line.w)
-        end_y = fmax(end_y,line.y + line.h)
-        low_x = fmin(low_x,line.x)
-        low_y = fmin(low_y,line.y)
+        let edge = hang_edges(line,down)
+        end_x = fmax(end_x,fmin(line.x + line.w,edge.r))
+        end_y = fmax(end_y,fmin(line.y + line.h,edge.b))
+        low_x = fmin(low_x,fmax(line.x,edge.l))
+        low_y = fmin(low_y,fmax(line.y,edge.t))
     }
     let at = c.t.boxes[b].first
     while at != NONE {
@@ -444,6 +483,7 @@ priv fn overflow(mut c: Ctx, styles: css.Styles) {
     // How far content reaches beyond the padding box at its start.
     let left: Vec<f32> = Vec.filled(n.to_u64(),0.0)
     let top: Vec<f32> = Vec.filled(n.to_u64(),0.0)
+    let reach:Map<u32,base.Edges> = Map.new()
     for b in 0..n {
         let p = c.t.boxes[b].origin
         if p != NONE { count[p] += 1 }
@@ -458,6 +498,7 @@ priv fn overflow(mut c: Ctx, styles: css.Styles) {
             left[b] = begins.x
             top[b] = begins.y
         }
+        unhung(c,b,mut reach)
     }
     let root = c.t.boxes[0].first
     if root != NONE { c.t.boxes[0].scrolls_left = c.t.boxes[root].scrolls_left }
@@ -491,6 +532,13 @@ priv fn overflow(mut c: Ctx, styles: css.Styles) {
                 // Where it begins: before the padding edge it is overflow to the left or top.
                 let low_x = x.x - l
                 let low_y = x.y - t
+                // Hanging spaces don't scroll. What is placed against an inline box has widened its reach below.
+                if reach.get_view(b) is .Some(e) {
+                    right = fmin(right,e.r)
+                    bottom = fmin(bottom,e.b)
+                    low_x = fmax(low_x,e.l)
+                    low_y = fmax(low_y,e.t)
+                }
                 if c.st(b).transformed && x.style < styles.pool.len() &&
                     !(x.kind is .Text | .Inline | .Break | .WordBreak | .Marker) &&
                     !styles.pool[x.style].transform.is_empty() {
@@ -516,6 +564,15 @@ priv fn overflow(mut c: Ctx, styles: css.Styles) {
                         low_y = fmin(low_y,x.y - c.w[b].ry)
                     }
                 }
+                // `right` and the others are relative to `p`, its reach to the block around it.
+                let wider = base.Edges { t:0.0,r:0.0,b:0.0,l:0.0 }
+                let held = false
+                if reach.get_view(p) is .Some(e) {
+                    let at = c.t.boxes[p]
+                    wider = base.Edges { t:fmin(e.t,at.y + low_y),r:fmax(e.r,at.x + right),b:fmax(e.b,at.y + bottom),l:fmin(e.l,at.x + low_x) }
+                    held = true
+                }
+                if held { reach.insert(p,wider) }
                 if back & 1 == 0 { c.t.boxes[p].scroll_w = fmax(c.t.boxes[p].scroll_w,right - bd.l) }
                 if back & 2 == 0 { c.t.boxes[p].scroll_h = fmax(c.t.boxes[p].scroll_h,bottom - bd.t) }
                 left[p] = fmax(left[p],bd.l - low_x)

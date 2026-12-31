@@ -1,0 +1,163 @@
+namespace layout
+
+// Eleven letters of the test font are 97.9 px wide, twelve 106.8, and a space 4.4.
+
+priv fn hanging_page(ws:css.WhiteSpace) -> Page {
+    let p = page()
+    p.s.texts[0].white_space = ws
+    move p
+}
+
+test "preserved spaces that hang past the end of a line don't scroll but keep their client rect" {
+    for hidden in [false,true] {
+        for text in ["aaaaaaaaaaa    bbbb","aaaaaaaaaaa    "] {
+            let p = hanging_page(.PreWrap)
+            let s = sized(100.0,60.0)
+            if hidden { s.overflow_x = .Hidden; s.overflow_y = .Hidden }
+            let root = add(mut p,0,style(.Block))
+            let b = add(mut p,root,move s)
+            let n = words(mut p,b,text)
+            let t = solve(p)
+            assert t.boxes[t.of_node[b]].scroll_w == 100.0
+            assert rect(t,n).w > 110.0
+        }
+    }
+}
+
+test "letters past the edge and spaces that don't hang still scroll" {
+    let p = hanging_page(.PreWrap)
+    let b = add(mut p,0,sized(100.0,60.0))
+    let _ = words(mut p,b,"aaaaaaaaaaaa    ")
+    let t = solve(p)
+    let w = t.boxes[t.of_node[b]].scroll_w
+    assert w > 106.0 && w < 108.0
+    for ws in [css.WhiteSpace.Pre,css.WhiteSpace.BreakSpaces] {
+        let q = hanging_page(ws)
+        let c = add(mut q,0,sized(100.0,60.0))
+        let _ = words(mut q,c,"aaaaaaaaaaa    ")
+        let u = solve(q)
+        assert u.boxes[u.of_node[c]].scroll_w > 102.0
+    }
+}
+
+test "hanging spaces are left out across inline boxes, whose padding still scrolls" {
+    let p = hanging_page(.PreWrap)
+    let b = add(mut p,0,sized(100.0,60.0))
+    let _ = words(mut p,b,"aaaaaaaaaaa  ")
+    let span = element(mut p,b,"span",style(.Inline))
+    let _ = words(mut p,span,"    ")
+    let t = solve(p)
+    assert t.boxes[t.of_node[b]].scroll_w == 100.0
+    let q = hanging_page(.PreWrap)
+    let c = add(mut q,0,sized(100.0,60.0))
+    let s = style(.Inline)
+    s.padding[1] = .Px(10.0)
+    s.padding[3] = .Px(10.0)
+    let padded = element(mut q,c,"span",move s)
+    let _ = words(mut q,padded,"aaaaaaaaaaa    ")
+    let u = solve(q)
+    let w = u.boxes[u.of_node[c]].scroll_w
+    assert w > 117.0 && w < 119.0
+}
+
+test "a box placed against an inline box with hanging spaces still scrolls" {
+    let p = hanging_page(.PreWrap)
+    let b = add(mut p,0,sized(100.0,60.0))
+    let s = style(.Inline)
+    s.position = .Relative
+    let span = element(mut p,b,"span",move s)
+    let _ = words(mut p,span,"aaaaaaaaaaa    ")
+    let far = sized(20.0,10.0)
+    far.position = .Absolute
+    far.inset[0] = .Len(.Px(0.0))
+    far.inset[3] = .Len(.Px(150.0))
+    let _ = add(mut p,span,move far)
+    let t = solve(p)
+    assert t.boxes[t.of_node[b]].scroll_w == 170.0
+}
+
+test "a box placed over the hanging spaces of an inline box still scrolls" {
+    for rtl in [false,true] {
+        let p = hanging_page(.PreWrap)
+        if rtl { p.s.texts[0].direction = .Rtl }
+        let b = add(mut p,0,sized(100.0,60.0))
+        let s = style(.Inline)
+        s.position = .Relative
+        let span = element(mut p,b,"span",move s)
+        let _ = words(mut p,span,"aaaaaaaaaaa    ")
+        let over = sized(20.0,10.0)
+        over.position = .Absolute
+        over.inset[0] = .Len(.Px(0.0))
+        over.inset[if rtl { 1u64 } else { 3 }] = .Len(.Px(90.0))
+        let _ = add(mut p,span,move over)
+        let t = solve(p)
+        let w = t.boxes[t.of_node[b]].scroll_w
+        assert w > 109.9 && w < 110.1
+    }
+}
+
+test "padding that opens between hanging spaces scrolls without the spaces" {
+    let p = hanging_page(.PreWrap)
+    let b = add(mut p,0,sized(100.0,60.0))
+    let _ = words(mut p,b,"aaaaaaaaaaa  ")
+    let s = style(.Inline)
+    s.padding[3] = .Px(10.0)
+    let span = element(mut p,b,"span",move s)
+    let _ = words(mut p,span,"  ")
+    let t = solve(p)
+    let w = t.boxes[t.of_node[b]].scroll_w
+    assert w > 107.0 && w < 109.0
+}
+
+test "a tab that hangs past the end of a line scrolls only where white space doesn't hang" {
+    for ws in [css.WhiteSpace.PreWrap,css.WhiteSpace.Pre] {
+        let p = hanging_page(ws)
+        let b = add(mut p,0,sized(100.0,60.0))
+        let n = words(mut p,b,"aaaaaaaaaaa\t")
+        let t = solve(p)
+        let w = t.boxes[t.of_node[b]].scroll_w
+        if ws is .PreWrap { assert w == 100.0 } else { assert w > 106.0 }
+        assert rect(t,n).w > 106.0
+    }
+}
+
+test "hanging spaces don't scroll to the left in right-to-left text" {
+    let p = hanging_page(.PreWrap)
+    p.s.texts[0].direction = .Rtl
+    let b = add(mut p,0,sized(100.0,60.0))
+    let n = words(mut p,b,"aaaaaaaaaaa    ")
+    let t = solve(p)
+    assert t.boxes[t.of_node[b]].scroll_w == 100.0
+    assert rect(t,n).w > 110.0
+}
+
+test "hanging spaces don't scroll along vertical lines" {
+    for mode in [css.WritingMode.VerticalRl,css.WritingMode.VerticalLr,css.WritingMode.SidewaysLr] {
+        let p = hanging_page(.PreWrap)
+        p.s.texts[0].writing_mode = mode
+        let b = add(mut p,0,sized(60.0,100.0))
+        let n = words(mut p,b,"aaaaaaaaaaa    ")
+        let t = solve(p)
+        assert t.boxes[t.of_node[b]].scroll_h == 100.0
+        assert rect(t,n).h > 110.0
+    }
+}
+
+test "a padding change next to hanging spaces gives the same scroll width as a full layout" {
+    let d = dom.Document.new()
+    let root = d.create_element("div")
+    d.append(d.root,root)
+    let leaf = add_label(mut d,root,"div","aaaaaaaaa    bb")
+    let e = css.Engine.new(css.Media {})
+    e.set_sheets([css.parse_sheet("div div{white-space:pre-wrap;width:84px}","")])
+    let s = e.style_all(mut d)
+    let db = fonts.FontDb.new()
+    let o = Options { viewport:base.Size { w:300.0,h:200.0 } }
+    let tree = run(d,s,mut db,Map.new(),o)
+    for i in [3u32,16,5] {
+        d.set_attr(leaf,base.atom.STYLE,"padding-left:${i}.5px")
+        e.restyle(mut d,mut s)
+        if !tree.try_update(d,s) { assert tree.try_reflow(d,s,mut db,Map.new(),o) }
+        assert tree.matches_layout(run(d,s,mut db,Map.new(),o))
+    }
+}

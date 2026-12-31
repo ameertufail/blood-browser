@@ -36,7 +36,7 @@ pub fn Tree.matches_layout(t:Tree, full:Tree) -> bool {
         let a = t.lines[i]
         let b = full.lines[i]
         // A phantom line at a block interruption has no baseline.
-        if a.x != b.x || a.y != b.y || a.w != b.w || a.h != b.h ||
+        if a.x != b.x || a.y != b.y || a.w != b.w || a.h != b.h || a.hang != b.hang ||
             !same(a.baseline,b.baseline) || a.from != b.from || a.to != b.to { return false }
     }
     for i in 0..t.boxes.len() {
