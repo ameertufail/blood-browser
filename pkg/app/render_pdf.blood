@@ -42,6 +42,6 @@ priv fn print_page(mut page: web.Page, job: Job, until: u64, outline: bool = tru
         print.Error { message } => return Output.failed(.BadJob,message)
     }
     page.host.clock.mark("pdf")
-    if left(until) == 0 { page.host.note("time ran out while printing: later shadows and gradients are missing") }
+    if left(until) == 0 { page.host.note("time ran out while printing: later shadows, gradients and header and footer templates are missing") }
     Output { content_type:"application/pdf",body:move bytes }
 }

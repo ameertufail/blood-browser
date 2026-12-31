@@ -31,8 +31,8 @@ priv fn furniture(mut p: Pdf, mut s: str, mut db: fonts.FontDb, o: Options, page
     }
     s.push("Q\n")
 }
-priv fn band(mut p: Pdf, mut s: str, mut db: fonts.FontDb, scene: Option<paint.PrintScene>, t: layout.Tree, d: dom.Document, st: css.Styles, images: paint.Images, paper: Paper, clip: base.Rect, offset: f32, backgrounds: bool, overlay: bool) {
-    let ops = if scene is .Some(ps) { paint.print_part(ps,t,d,st,mut db,images,clip,backgrounds,overlay) } else { [] }
+priv fn band(mut p: Pdf, mut s: str, mut db: fonts.FontDb, scene: Option<paint.PrintScene>, t: layout.Tree, d: dom.Document, st: css.Styles, images: paint.Images, paper: Paper, clip: base.Rect, offset: f32, backgrounds: bool, overlay: bool, canvas: bool = true) {
+    let ops = if scene is .Some(ps) { paint.print_part(ps,t,d,st,mut db,images,clip,backgrounds,overlay,canvas) } else { [] }
     let k = 0.75*paper.scale
     let y = (paper.h-paper.margin.t)*0.75+(clip.y-offset)*k
     s.push("q ${num(k)} 0 0 ${num(-k)} ${num(paper.margin.l*0.75)} ${num(y)} cm\n${rect(clip)}W n\n")
