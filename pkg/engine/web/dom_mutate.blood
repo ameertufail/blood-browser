@@ -241,6 +241,7 @@ priv fn take_out(mut rt: js.Runtime, n: base.NodeId, record: bool, known: u32 = 
     let connected = custom && rt.host.doc.is_connected(n)
     let slot = if rt.host.doc.shadows > 0 { slot_of(rt.host, n) } else { base.NO_NODE }
     rt.host.doc.remove(n)
+    shift_taken_out(mut rt, n)
     clear_detached_modals(mut rt.host)
     if rt.host.doc.shadows > 0 { slots_removed(mut rt, parent, n, slot) }
     if connected { custom_removed(mut rt, n) }
@@ -295,6 +296,7 @@ priv fn remove_children(mut rt: js.Runtime, parent: base.NodeId) -> Vec<base.Nod
     let slow = s.live_ranges > 0 || s.live_iterators > 0 || rt.host.doc.shadows > 0 || s.custom.active() || s.watched.len() > 0
     if !slow {
         let list = rt.host.doc.take_children(parent)
+        if shifts_watched(rt.host) { for n in list { shift_taken_out(mut rt, n) } }
         clear_detached_modals(mut rt.host)
         rt.host.after_removal()
         return list

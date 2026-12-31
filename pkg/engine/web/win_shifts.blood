@@ -1,22 +1,28 @@
 /// `layout-shift` entries: how much of the window moved without a person having asked, after the Layout Instability
 /// standard. Each frame compares where things are with the frame before. Only pages that ask for these entries pay.
-/// The state is an entry nobody sees, kept by a `Watcher`: `numbers` has the places, `start` the time of the last input.
+/// The state is an entry nobody sees, kept by a `Watcher`: `numbers` has the places, `start` the time of the last input,
+/// `duration` the version they are of, and `metrics` the nodes that were taken out since.
 namespace web
 
 /// Numbers in a place: the node, its corner in the flow, its corner in the window, and what shows of it there.
 const PLACE_LEN: u64 = 9
 /// Less than this many pixels isn't a move.
 const SHIFT_LEAST: f32 = 3.0
+const SHIFT_STATE: str = "layout-shift-state"
 
 @derive(Copy)
-priv struct ShiftPlace { node: base.NodeId, flow: base.Point, seen: base.Point, rect: base.Rect }
+priv struct ShiftPlace {
+    node: base.NodeId, flow: base.Point, seen: base.Point, rect: base.Rect
+    /// From the flow to the window: only the turning and scaling is used.
+    turn: base.Affine = base.IDENTITY
+}
 @derive(Copy)
 priv struct ShiftMove { node: base.NodeId, from: base.Rect, to: base.Rect }
 
 priv fn shifts_watched(h: Host) -> bool { !watchers_of(h, .Shift).is_empty() }
 priv fn shifts_wanted(mut rt: js.Runtime) {
     if rt.host.platform.realm.worker_cls != 0 || shifts_watched(rt.host) { return }
-    let h = rt.host.slots.performance_entry.add(PerformanceEntry {}, CLS_PERFORMANCE_ENTRY)
+    let h = rt.host.slots.performance_entry.add(PerformanceEntry { kind: SHIFT_STATE }, CLS_PERFORMANCE_ENTRY)
     watch(mut rt, .Shift, h, true)
     observed(mut rt)
     // What this same task still changes is a shift from what shows now.
@@ -25,7 +31,44 @@ priv fn shifts_wanted(mut rt: js.Runtime) {
 }
 /// A person did something, or the window has another size.
 priv fn shift_input(mut rt: js.Runtime, at: f64) {
-    for w in watchers_of(rt.host, .Shift) { rt.host.slots.performance_entry.at[w.ix].start = at }
+    for w in watchers_of(rt.host, .Shift) {
+        rt.host.slots.performance_entry.at[w.ix].start = at
+        rt.host.slots.performance_entry.at[w.ix].duration = -1.0
+    }
+}
+/// Stop when the last observer has gone.
+priv fn shifts_unwanted(mut rt: js.Runtime) {
+    for o in rt.host.slots.performance_observer.at { if o.kinds.contains("layout-shift") { return } }
+    for w in watchers_of(rt.host, .Shift) { watch(mut rt, .Shift, w, false) }
+}
+/// `n` left the tree. If it comes back, it is new where it is then.
+priv fn shift_taken_out(mut rt: js.Runtime, n: base.NodeId) {
+    for w in watchers_of(rt.host, .Shift) {
+        if rt.host.slots.performance_entry.at[w.ix].metrics.len() < 65_536 { rt.host.slots.performance_entry.at[w.ix].metrics.push(js.Value.uint(n.ix.to_u64())) }
+        else { rt.host.slots.performance_entry.at[w.ix].numbers.clear() }
+    }
+}
+/// After a layout: what has no box now has no place either.
+priv fn shift_unboxed(mut h: Host) {
+    for w in watchers_of(h, .Shift) {
+        // Between tasks the host doesn't have the slots of the document.
+        if w.ix >= h.slots.performance_entry.at.len() || h.slots.performance_entry.at[w.ix].kind != SHIFT_STATE { return }
+        let old = std.mem.take(mut h.slots.performance_entry.at[w.ix].numbers)
+        let kept: Vec<f64> = []
+        for i in 0..old.len() {
+            let n = old[i - i % PLACE_LEN].to_u64()
+            if n < h.view.tree.of_node.len() && h.view.tree.of_node[n] != layout.NONE { kept.push(old[i]) }
+        }
+        h.slots.performance_entry.at[w.ix].numbers = move kept
+    }
+}
+priv fn was_out(d: dom.Document, n: base.NodeId, out: Map<u32, bool>) -> bool {
+    let at = n
+    while at.is_some() {
+        if out.contains(at.ix) { return true }
+        at = if d.nodes[at.ix].flags & dom.F_SHADOW_ROOT != 0 { d.nodes[at.ix].host } else { d.nodes[at.ix].parent }
+    }
+    false
 }
 
 priv fn shift_step(mut rt: js.Runtime) {
@@ -36,6 +79,11 @@ priv fn shift_step(mut rt: js.Runtime) {
     rt.host.layout_for("observers")
     let size = rt.host.view.size
     let state = list[0].ix
+    let version = rt.host.doc.version.wrapping_add(rt.host.cssom.moves).to_f64()
+    if rt.host.slots.performance_entry.at[state].duration == version { return }
+    rt.host.slots.performance_entry.at[state].duration = version
+    let out: Map<u32, bool> = Map.new()
+    for v in std.mem.take(mut rt.host.slots.performance_entry.at[state].metrics) { out.insert(v.as_num().to_u32(), true) }
     let before = std.mem.take(mut rt.host.slots.performance_entry.at[state].numbers)
     let after: Vec<f64> = []
     let moves: Vec<ShiftMove> = []
@@ -47,7 +95,7 @@ priv fn shift_step(mut rt: js.Runtime) {
         while k < before.len() && before[k] < id { k += PLACE_LEN }
         if k < before.len() && before[k] == id {
             let old = shift_place(before, k)
-            if shift_of(old, p) is .Some(d) {
+            if shift_of(old, p) is .Some(d) && (out.is_empty() || !was_out(rt.host.doc, p.node, out)) {
                 far = std.num.max(far, d)
                 moves.push(ShiftMove { node: p.node, from: old.rect, to: p.rect })
             }
@@ -91,8 +139,10 @@ priv fn shift_place(v: [f64], k: u64) -> ShiftPlace {
 /// How far something moved. Scrolling and transforms move it in the window only, and a scroll offset that makes up for
 /// new content moves it in the flow only: neither is a shift.
 priv fn shift_of(a: ShiftPlace, b: ShiftPlace) -> Option<f64> {
-    let x = std.f32.min((b.flow.x - a.flow.x).abs(), (b.seen.x - a.seen.x).abs())
-    let y = std.f32.min((b.flow.y - a.flow.y).abs(), (b.seen.y - a.seen.y).abs())
+    let dx = b.flow.x - a.flow.x
+    let dy = b.flow.y - a.flow.y
+    let x = std.f32.min((b.turn.a * dx + b.turn.c * dy).abs(), (b.seen.x - a.seen.x).abs())
+    let y = std.f32.min((b.turn.b * dx + b.turn.d * dy).abs(), (b.seen.y - a.seen.y).abs())
     if x < SHIFT_LEAST && y < SHIFT_LEAST { return .None }
     let came = no_area(a.rect)
     let went = no_area(b.rect)
@@ -130,9 +180,24 @@ priv fn shift_places(mut h: Host) -> Vec<ShiftPlace> {
         let x = if s < h.view.styles.pool.len() && h.view.styles.texts[h.view.styles.pool[s].text].direction is .Rtl { r.right() } else { r.x }
         let m = if text { fragment_matrix(h, at) } else { box_matrix(h, at, layout.NONE) }
         let rect = shared_rect(h, plain, n, port) ?? none
-        out.push(ShiftPlace { node: n, flow: flow_place(h, at, x, r.y), seen: m.apply(x, r.y), rect })
+        if text && !no_area(rect) && m.b == 0.0 && m.c == 0.0 { rect = whole_lines(h, plain, at, port, rect) }
+        // A box moves in its container, whatever its own transform.
+        let up = h.view.tree.boxes[at].origin
+        let turn = if text { m } else if up == layout.NONE { base.IDENTITY } else { box_matrix(h, up, layout.NONE) }
+        out.push(ShiftPlace { node: n, flow: flow_place(h, at, x, r.y), seen: m.apply(x, r.y), rect, turn })
     }
     out
+}
+/// Text counts for the whole width of the block `b` it is in, as in Chrome.
+priv fn whole_lines(h: Host, plain: IntersectionObserver, b: u32, port: base.Rect, r: base.Rect) -> base.Rect {
+    let block = map_bounds(box_matrix(h, b, layout.NONE), base.Rect { x: 0.0, y: 0.0, w: h.view.tree.boxes[b].w, h: h.view.tree.boxes[b].h })
+    // An anonymous block shows where the element around it does.
+    let at = b
+    while at != layout.NONE && h.view.tree.boxes[at].node.is_none() { at = h.view.tree.boxes[at].parent }
+    if at == layout.NONE { return r }
+    let around = shared_rect(h, plain, h.view.tree.boxes[at].node, port) ?? return r
+    let shown = meet(block, around) ?? return r
+    r.union(base.Rect { x: shown.x, y: r.y, w: shown.w, h: r.h })
 }
 /// Where a point of box `b` is in the page, without scroll offsets and transforms.
 priv fn flow_place(h: Host, b: u32, x: f32, y: f32) -> base.Point {
@@ -227,6 +292,12 @@ pub fn LayoutShift_value(rt: js.Runtime, this: Handle) -> f64 { entry_number(rt,
 pub fn LayoutShift_had_recent_input(rt: js.Runtime, this: Handle) -> bool { entry_number(rt, this, 1) != 0.0 }
 pub fn LayoutShift_last_input_time(rt: js.Runtime, this: Handle) -> f64 { entry_number(rt, this, 2) }
 pub fn LayoutShift_sources(rt: js.Runtime, this: Handle) -> js.Value { rt.host.slots.performance_entry.at[this.ix].detail }
-pub fn LayoutShiftAttribution_node(rt: js.Runtime, this: Handle) -> js.Value { entry_element(rt, this) }
+pub fn LayoutShiftAttribution_node(rt: js.Runtime, this: Handle) -> js.Value {
+    // Nothing for what is in a shadow tree: the page may not have access to it.
+    let v = entry_element(rt, this)
+    if !v.is_object() { return v }
+    let root = rt.host.doc.root_of(unwrap(rt, v).as_node())
+    if rt.host.doc.nodes[root.ix].flags & dom.F_SHADOW_ROOT != 0 { js.NULL } else { v }
+}
 pub fn LayoutShiftAttribution_previous_rect(rt: js.Runtime, this: Handle) -> js.Value { rt.host.slots.performance_entry.at[this.ix].metrics[0] }
 pub fn LayoutShiftAttribution_current_rect(rt: js.Runtime, this: Handle) -> js.Value { rt.host.slots.performance_entry.at[this.ix].metrics[1] }

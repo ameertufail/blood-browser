@@ -20,6 +20,58 @@ test "layout shifts: new content above a block gives the score and the source of
     // A frame in which nothing moves adds nothing.
     run_frame(mut rt, [], 48.0)
     assert run(mut rt, "shifts().length") == "1"
+    assert run(mut rt, "watcher.disconnect(); 1") == "1"
+    assert !shifts_watched(rt.host)
+}
+
+/// What the only shift of a page gives as text after `change`, "" without one.
+priv fn shift_after(body: str, change: str, tell: str) -> str {
+    let rt = js.Runtime.new() catch { _ => return "no runtime" }
+    defer rt.close()
+    rt.host.view.size = base.Size { w: 800.0, h: 600.0 }
+    lab(mut rt, "<!doctype html><body style='margin:0'>$body")
+    let _ = run(mut rt, SHIFTS_SEEN)
+    run_frame(mut rt, [], 16.0)
+    let done = run(mut rt, "$change; 1")
+    if done != "1" { return done }
+    run_frame(mut rt, [], 32.0)
+    run(mut rt, "shifts().map(e => $tell).join()")
+}
+
+test "layout shifts: text counts for the width of its block" {
+    let got = shift_after("<div id=a style='width:400px;height:200px'>hello world</div>", "a.style.paddingTop = '40px'; a.style.height = '160px'",
+        "[e.sources.length, e.sources[0].node === a.firstChild, e.sources[0].currentRect.x, e.sources[0].currentRect.width, e.value > 400 * 2 * e.sources[0].currentRect.height / 480000 * 0.0499].join()")
+    std.test.assert_eq("text", got, "1,true,0,400,true")
+}
+
+test "layout shifts: what was taken out or hidden is new when it comes back" {
+    let three = "<div id=p><div id=a style='width:200px;height:100px;background:red'></div><div id=b style='width:200px;height:100px;background:blue'></div><div id=c style='width:200px;height:100px;background:green'></div></div>"
+    std.test.assert_eq("reorder", shift_after(three, "p.appendChild(a)", "e.value.toFixed(6) + e.sources.map(s => s.node.id).sort().join('')"), "0.015625bc")
+    std.test.assert_eq("replace", shift_after(three, "p.replaceChildren(b, c, a)", "e.value"), "")
+    std.test.assert_eq("rehide", shift_after("<div id=a></div><div id=b style='width:200px;height:100px;background:red'></div>",
+        "b.style.display = 'none'; b.offsetTop; a.style.height = '50px'; b.style.display = 'block'", "e.value"), "")
+}
+
+test "layout shifts: a node in a shadow tree isn't given away" {
+    for mode in ["open", "closed"] {
+        let rt = js.Runtime.new()?
+        defer rt.close()
+        rt.host.view.size = base.Size { w: 800.0, h: 600.0 }
+        lab(mut rt, "<!doctype html><body style='margin:0'><div id=h></div>")
+        assert run(mut rt, "var root = h.attachShadow({ mode: '$mode' }); root.innerHTML = '<div></div><div style=\"width:200px;height:100px;background:red\"></div>'; 1") == "1"
+        assert run(mut rt, SHIFTS_SEEN) == "1"
+        run_frame(mut rt, [], 16.0)
+        assert run(mut rt, "root.firstChild.style.height = '50px'; 1") == "1"
+        run_frame(mut rt, [], 32.0)
+        std.test.assert_eq(mode, run(mut rt, "shifts().map(e => [e.value > 0, e.sources.length, e.sources[0].node, e.sources[0].currentRect.y].join()).join('|')"), "true,1,,50")
+    }
+}
+
+test "layout shifts: a move counts as it shows in a scaled or turned container" {
+    let inner = "<div id=a></div><div id=b style='width:100px;height:100px;background:red'></div></div>"
+    // 200 x 300 moved by 100, and 150 x 100 moved by 50.
+    std.test.assert_eq("scaled", shift_after("<div style='transform:scale(2);transform-origin:0 0;width:200px'>$inner", "a.style.height = '50px'", "e.value.toFixed(6)"), "0.015625")
+    std.test.assert_eq("turned", shift_after("<div style='position:absolute;left:300px;top:0;width:200px;height:200px;transform:rotate(90deg)'>$inner", "a.style.height = '50px'", "Math.abs(e.value - 0.001953) < 0.0001"), "true")
 }
 
 test "layout shifts: transforms, scrolling, tiny moves and unseen boxes don't count" {

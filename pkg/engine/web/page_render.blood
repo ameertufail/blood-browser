@@ -158,6 +158,7 @@ priv fn request_layout(mut h:Host,reason:str,target:base.NodeId) -> bool {
     if dirty && !h.view.layout_dirty {
         h.work.layouts += 1
         h.work.layout_ns += now() - t1
+        shift_unboxed(mut h)
         phone_zoom(mut h)
     }
     there

@@ -301,6 +301,7 @@ pub fn PerformanceObserver_observe(mut rt: js.Runtime, this: Handle, opts: Perfo
         if selected.is_empty() { return }
         for k in selected { vitals_wanted(mut rt, k) }
         rt.host.slots.performance_observer.at[i].kinds = move selected
+        shifts_unwanted(mut rt)
     }
     if opts.r#type is .Some(kind) {
         if !supported.contains(kind) { return }
@@ -329,6 +330,7 @@ pub fn PerformanceObserver_disconnect(mut rt: js.Runtime, this: Handle) {
     if rt.host.slots.performance_observer.at[this.ix].root is .Some(root) { rt.unroot(root) }
     rt.host.slots.performance_observer.at[this.ix].root = .None
     rt.host.slots.performance_observer.at[this.ix].kinds.clear()
+    shifts_unwanted(mut rt)
     rt.host.slots.performance_observer.at[this.ix].queue.clear()
 }
 pub fn PerformanceObserver_take_records(mut rt: js.Runtime, this: Handle) -> js.Value {
