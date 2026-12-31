@@ -48,16 +48,23 @@ priv fn shift_taken_out(mut rt: js.Runtime, n: base.NodeId) {
         else { rt.host.slots.performance_entry.at[w.ix].numbers.clear() }
     }
 }
-/// After a layout: what has no box now has no place either.
-priv fn shift_unboxed(mut h: Host) {
+/// What has no box now has no place either. After a layout the tree tells. A read of something hidden is answered from
+/// the styles alone (`styled`), with the layout still to come: then they tell, once for each pass of styles.
+priv fn shift_unboxed(mut h: Host, styled: bool) {
     for w in watchers_of(h, .Shift) {
         // Between tasks the host doesn't have the slots of the document.
         if w.ix >= h.slots.performance_entry.at.len() || h.slots.performance_entry.at[w.ix].kind != SHIFT_STATE { return }
+        if styled && h.slots.performance_entry.at[w.ix].clock.bytes == h.view.style_pass { return }
+        h.slots.performance_entry.at[w.ix].clock.bytes = h.view.style_pass
         let old = std.mem.take(mut h.slots.performance_entry.at[w.ix].numbers)
         let kept: Vec<f64> = []
+        let keep = false
         for i in 0..old.len() {
-            let n = old[i - i % PLACE_LEN].to_u64()
-            if n < h.view.tree.of_node.len() && h.view.tree.of_node[n] != layout.NONE { kept.push(old[i]) }
+            if i % PLACE_LEN == 0 {
+                let n = base.NodeId { ix: old[i].to_u32() }
+                keep = if styled { !no_box(h, n) } else { n.ix < h.view.tree.of_node.len() && h.view.tree.of_node[n.ix] != layout.NONE }
+            }
+            if keep { kept.push(old[i]) }
         }
         h.slots.performance_entry.at[w.ix].numbers = move kept
     }

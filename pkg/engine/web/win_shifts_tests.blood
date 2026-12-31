@@ -44,12 +44,22 @@ test "layout shifts: text counts for the width of its block" {
     std.test.assert_eq("text", got, "1,true,0,400,true")
 }
 
-test "layout shifts: what was taken out or hidden is new when it comes back" {
-    let three = "<div id=p><div id=a style='width:200px;height:100px;background:red'></div><div id=b style='width:200px;height:100px;background:blue'></div><div id=c style='width:200px;height:100px;background:green'></div></div>"
-    std.test.assert_eq("reorder", shift_after(three, "p.appendChild(a)", "e.value.toFixed(6) + e.sources.map(s => s.node.id).sort().join('')"), "0.015625bc")
-    std.test.assert_eq("replace", shift_after(three, "p.replaceChildren(b, c, a)", "e.value"), "")
-    std.test.assert_eq("rehide", shift_after("<div id=a></div><div id=b style='width:200px;height:100px;background:red'></div>",
-        "b.style.display = 'none'; b.offsetTop; a.style.height = '50px'; b.style.display = 'block'", "e.value"), "")
+priv const SHIFT_THREE: str = "<div id=p><div id=a style='width:200px;height:100px;background:red'></div><div id=b style='width:200px;height:100px;background:blue'></div><div id=c style='width:200px;height:100px;background:green'></div></div>"
+
+test "layout shifts: a child appended again is new, the others moved" {
+    std.test.assert_eq("reorder", shift_after(SHIFT_THREE, "p.appendChild(a)", "e.value.toFixed(6) + e.sources.map(s => s.node.id).sort().join('')"), "0.015625bc")
+}
+
+test "layout shifts: children replaced by themselves are new" {
+    std.test.assert_eq("replace", shift_after(SHIFT_THREE, "p.replaceChildren(b, c, a)", "e.value"), "")
+}
+
+test "layout shifts: what was hidden when a script read it is new when shown again" {
+    let page = "<div id=a></div><div id=b style='width:200px;height:100px;background:red'><p id=c style='margin:0;height:50px;background:blue'></p></div>"
+    // The read of `b` needs no layout, that of the body does.
+    for read in ["b.offsetTop", "c.offsetTop", "document.body.offsetHeight"] {
+        std.test.assert_eq(read, shift_after(page, "b.style.display = 'none'; $read; a.style.height = '50px'; b.style.display = 'block'", "e.value"), "")
+    }
 }
 
 test "layout shifts: a node in a shadow tree isn't given away" {
