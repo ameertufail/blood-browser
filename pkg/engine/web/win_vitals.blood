@@ -4,6 +4,7 @@ namespace web
 
 /// An observer asks for `kind`: some take work that nobody else needs.
 priv fn vitals_wanted(mut rt: js.Runtime, kind: str) {
+    if kind == "layout-shift" { shifts_wanted(mut rt); return }
     if kind != "largest-contentful-paint" || rt.host.platform.realm.timing.largest_wanted { return }
     rt.host.platform.realm.timing.largest_wanted = true
     rt.host.request_frame(0.0)
@@ -33,6 +34,7 @@ priv fn event_entry(mut rt: js.Runtime, h: Handle, name: str, target: Ref, began
     if counted_event(name).is_none() { return }
     let end = Performance_now(rt)
     let start = rt.host.slots.event.at[h.ix].stamp
+    if name is "mousedown" | "pointerup" | "click" | "keydown" { shift_input(mut rt, start) }
     // Told in steps of 8 ms, as everywhere.
     let took = std.f64.ceil((end - start) / 8.0) * 8.0
     let first = !rt.host.platform.realm.timing.touched && name is "pointerdown" | "mousedown" | "keydown" | "click"

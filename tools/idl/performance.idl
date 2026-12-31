@@ -369,7 +369,7 @@ interface LayoutShift : PerformanceEntry {
   [Default] object toJSON();
 };
 
-[Exposed=Window, InterfaceObjectOnly]
+[Exposed=Window, InterfaceObjectOnly, Store=PerformanceEntry]
 interface LayoutShiftAttribution {
   readonly attribute Node? node;
   readonly attribute DOMRectReadOnly previousRect;

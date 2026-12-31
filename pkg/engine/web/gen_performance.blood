@@ -73,6 +73,21 @@ pub fn call_performance(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> bo
                 let this = web.bind.this_slot(mut rt, a, web.CLS_IDLE_DEADLINE, web.CLS_IDLE_DEADLINE)?
                 rt.ret = web.bind.boolean(web.IdleDeadline_did_timeout(rt, this))
             }
+            // LayoutShiftAttribution.node
+            35 => {
+                let this = web.bind.this_slot(mut rt, a, web.CLS_LAYOUT_SHIFT_ATTRIBUTION, web.CLS_LAYOUT_SHIFT_ATTRIBUTION)?
+                rt.ret = web.LayoutShiftAttribution_node(rt, this)
+            }
+            // LayoutShiftAttribution.previousRect
+            37 => {
+                let this = web.bind.this_slot(mut rt, a, web.CLS_LAYOUT_SHIFT_ATTRIBUTION, web.CLS_LAYOUT_SHIFT_ATTRIBUTION)?
+                rt.ret = web.LayoutShiftAttribution_previous_rect(rt, this)
+            }
+            // LayoutShiftAttribution.currentRect
+            39 => {
+                let this = web.bind.this_slot(mut rt, a, web.CLS_LAYOUT_SHIFT_ATTRIBUTION, web.CLS_LAYOUT_SHIFT_ATTRIBUTION)?
+                rt.ret = web.LayoutShiftAttribution_current_rect(rt, this)
+            }
             // PerformanceEntry.name
             41 => {
                 let this = web.bind.this_slot(mut rt, a, web.CLS_PERFORMANCE_ENTRY, web.CLS_PERFORMANCE_ENTRY_END)?
@@ -142,6 +157,26 @@ pub fn call_performance(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> bo
             67 => {
                 let this = web.bind.this_slot(mut rt, a, web.CLS_LARGEST_CONTENTFUL_PAINT, web.CLS_LARGEST_CONTENTFUL_PAINT)?
                 rt.ret = web.bind.number(web.LargestContentfulPaint_render_time(rt, this))
+            }
+            // LayoutShift.value
+            69 => {
+                let this = web.bind.this_slot(mut rt, a, web.CLS_LAYOUT_SHIFT, web.CLS_LAYOUT_SHIFT)?
+                rt.ret = web.bind.number(web.LayoutShift_value(rt, this))
+            }
+            // LayoutShift.hadRecentInput
+            71 => {
+                let this = web.bind.this_slot(mut rt, a, web.CLS_LAYOUT_SHIFT, web.CLS_LAYOUT_SHIFT)?
+                rt.ret = web.bind.boolean(web.LayoutShift_had_recent_input(rt, this))
+            }
+            // LayoutShift.lastInputTime
+            73 => {
+                let this = web.bind.this_slot(mut rt, a, web.CLS_LAYOUT_SHIFT, web.CLS_LAYOUT_SHIFT)?
+                rt.ret = web.bind.number(web.LayoutShift_last_input_time(rt, this))
+            }
+            // LayoutShift.sources
+            75 => {
+                let this = web.bind.this_slot(mut rt, a, web.CLS_LAYOUT_SHIFT, web.CLS_LAYOUT_SHIFT)?
+                rt.ret = web.LayoutShift_sources(rt, this)
             }
             // PerformanceEventTiming.processingStart
             78 => {

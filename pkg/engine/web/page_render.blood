@@ -169,7 +169,10 @@ priv fn solve_requested(mut h:Host,reason:str,target:base.NodeId,clean:bool) -> 
     let clean = clean
     if !h.view.layout_dirty { return true }
     let absent = target.is_some() && h.o.layout_mode is .Demand | .Batch && no_box(h,target)
-    if absent && !h.o.check_layout { return false }
+    if absent && !h.o.check_layout {
+        shift_unboxed(mut h, true)
+        return false
+    }
     h.paint_cache.forget_scene()
     if h.view.inline_reads.candidate != layout.NONE { h.view.inline_reads = InlineReads {} }
     h.fonts_ready()
@@ -281,6 +284,7 @@ priv fn solve_requested(mut h:Host,reason:str,target:base.NodeId,clean:bool) -> 
     }
     h.view.layout_dirty = false
     restore_scroll(mut h)
+    shift_unboxed(mut h, false)
     if absent { assert target.ix >= h.view.tree.of_node.len() || h.view.tree.of_node[target.ix] == layout.NONE }
     true
 }

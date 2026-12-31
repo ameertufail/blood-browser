@@ -1,0 +1,128 @@
+namespace web
+
+priv const SHIFTS_SEEN: str = "var seen = [], watcher = new PerformanceObserver(l => seen.push(...l.getEntries())); watcher.observe({ type: 'layout-shift', buffered: true }); var shifts = () => { seen.push(...watcher.takeRecords()); return seen }; 1"
+
+test "layout shifts: new content above a block gives the score and the source of the standard" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.host.view.size = base.Size { w: 800.0, h: 600.0 }
+    lab(mut rt, "<!doctype html><body style='margin:0'><div id=a></div><div id=b style='width:400px;height:100px;background:red'><p id=c style='margin:0;height:50px;background:blue'>text</p></div>")
+    assert !shifts_watched(rt.host)
+    assert run(mut rt, SHIFTS_SEEN) == "1"
+    run_frame(mut rt, [], 16.0)
+    assert run(mut rt, "shifts().length") == "0"
+    assert run(mut rt, "a.style.height = '60px'; 1") == "1"
+    run_frame(mut rt, [], 32.0)
+    // 400 x 160 of 800 x 600 moved by 60 of 800.
+    assert run(mut rt, "shifts().length + ' ' + seen[0].value.toFixed(6)") == "1 0.010000"
+    assert run(mut rt, "var e = seen[0], s = e.sources[0]; [e instanceof LayoutShift, e.entryType, e.duration, e.hadRecentInput, e.lastInputTime, e.sources.length, s instanceof LayoutShiftAttribution, s.node === b, s.previousRect.y, s.currentRect.y, s.currentRect.height].join()") == "true,layout-shift,0,false,0,1,true,true,0,60,100"
+    assert run(mut rt, "[e.toJSON().value === e.value, performance.getEntriesByType('layout-shift').length, PerformanceObserver.supportedEntryTypes.includes('layout-shift')].join()") == "true,0,true"
+    // A frame in which nothing moves adds nothing.
+    run_frame(mut rt, [], 48.0)
+    assert run(mut rt, "shifts().length") == "1"
+    assert run(mut rt, "watcher.disconnect(); 1") == "1"
+    assert !shifts_watched(rt.host)
+}
+
+/// What the only shift of a page gives as text after `change`, "" without one.
+priv fn shift_after(body: str, change: str, tell: str) -> str {
+    let rt = js.Runtime.new() catch { _ => return "no runtime" }
+    defer rt.close()
+    rt.host.view.size = base.Size { w: 800.0, h: 600.0 }
+    lab(mut rt, "<!doctype html><body style='margin:0'>$body")
+    let _ = run(mut rt, SHIFTS_SEEN)
+    run_frame(mut rt, [], 16.0)
+    let done = run(mut rt, "$change; 1")
+    if done != "1" { return done }
+    run_frame(mut rt, [], 32.0)
+    run(mut rt, "shifts().map(e => $tell).join()")
+}
+
+test "layout shifts: text counts for the width of its block" {
+    let got = shift_after("<div id=a style='width:400px;height:200px'>hello world</div>", "a.style.paddingTop = '40px'; a.style.height = '160px'",
+        "[e.sources.length, e.sources[0].node === a.firstChild, e.sources[0].currentRect.x, e.sources[0].currentRect.width, e.value > 400 * 2 * e.sources[0].currentRect.height / 480000 * 0.0499].join()")
+    std.test.assert_eq("text", got, "1,true,0,400,true")
+}
+
+priv const SHIFT_THREE: str = "<div id=p><div id=a style='width:200px;height:100px;background:red'></div><div id=b style='width:200px;height:100px;background:blue'></div><div id=c style='width:200px;height:100px;background:green'></div></div>"
+
+test "layout shifts: a child appended again is new, the others moved" {
+    std.test.assert_eq("reorder", shift_after(SHIFT_THREE, "p.appendChild(a)", "e.value.toFixed(6) + e.sources.map(s => s.node.id).sort().join('')"), "0.015625bc")
+}
+
+test "layout shifts: children replaced by themselves are new" {
+    std.test.assert_eq("replace", shift_after(SHIFT_THREE, "p.replaceChildren(b, c, a)", "e.value"), "")
+}
+
+test "layout shifts: what was hidden when a script read it is new when shown again" {
+    let page = "<div id=a></div><div id=b style='width:200px;height:100px;background:red'><p id=c style='margin:0;height:50px;background:blue'></p></div>"
+    // The read of `b` needs no layout, that of the body does.
+    for read in ["b.offsetTop", "c.offsetTop", "document.body.offsetHeight"] {
+        std.test.assert_eq(read, shift_after(page, "b.style.display = 'none'; $read; a.style.height = '50px'; b.style.display = 'block'", "e.value"), "")
+    }
+}
+
+test "layout shifts: a node in a shadow tree isn't given away" {
+    for mode in ["open", "closed"] {
+        let rt = js.Runtime.new()?
+        defer rt.close()
+        rt.host.view.size = base.Size { w: 800.0, h: 600.0 }
+        lab(mut rt, "<!doctype html><body style='margin:0'><div id=h></div>")
+        assert run(mut rt, "var root = h.attachShadow({ mode: '$mode' }); root.innerHTML = '<div></div><div style=\"width:200px;height:100px;background:red\"></div>'; 1") == "1"
+        assert run(mut rt, SHIFTS_SEEN) == "1"
+        run_frame(mut rt, [], 16.0)
+        assert run(mut rt, "root.firstChild.style.height = '50px'; 1") == "1"
+        run_frame(mut rt, [], 32.0)
+        std.test.assert_eq(mode, run(mut rt, "shifts().map(e => [e.value > 0, e.sources.length, e.sources[0].node, e.sources[0].currentRect.y].join()).join('|')"), "true,1,,50")
+    }
+}
+
+test "layout shifts: a move counts as it shows in a scaled or turned container" {
+    let inner = "<div id=a></div><div id=b style='width:100px;height:100px;background:red'></div></div>"
+    // 200 x 300 moved by 100, and 150 x 100 moved by 50.
+    std.test.assert_eq("scaled", shift_after("<div style='transform:scale(2);transform-origin:0 0;width:200px'>$inner", "a.style.height = '50px'", "e.value.toFixed(6)"), "0.015625")
+    std.test.assert_eq("turned", shift_after("<div style='position:absolute;left:300px;top:0;width:200px;height:200px;transform:rotate(90deg)'>$inner", "a.style.height = '50px'", "Math.abs(e.value - 0.001953) < 0.0001"), "true")
+}
+
+test "layout shifts: transforms, scrolling, tiny moves and unseen boxes don't count" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.host.view.size = base.Size { w: 800.0, h: 600.0 }
+    lab(mut rt, "<!doctype html><body style='margin:0;height:3000px'><div id=a></div><div id=b style='width:400px;height:100px;background:red'></div>")
+    assert run(mut rt, SHIFTS_SEEN) == "1"
+    run_frame(mut rt, [], 16.0)
+    let stamp = 32.0
+    for step in ["b.style.transform = 'translateY(50px)'", "scrollTo(0, 30)", "a.style.height = '2px'", "b.style.opacity = '0'", "a.style.height = '200px'"] {
+        assert !run(mut rt, step).starts_with("threw")
+        run_frame(mut rt, [], stamp)
+        stamp += 16.0
+        std.test.assert_eq(step, run(mut rt, "shifts().length"), "0")
+    }
+}
+
+test "layout shifts: overlapping rectangles count once and five sources are kept" {
+    let size = base.Size { w: 10.0, h: 10.0 }
+    let one: Vec<ShiftMove> = [ShiftMove { node: base.NodeId { ix: 1 }, from: base.Rect { x: 0.0, y: 0.0, w: 5.0, h: 5.0 }, to: base.Rect { x: 0.0, y: 2.0, w: 5.0, h: 5.0 } }]
+    let part = shifted_part(one, size)
+    assert part > 0.3499 && part < 0.3501
+    assert shifted_part(one, base.Size { w: 0.0, h: 0.0 }) == 0.0
+    let many: Vec<ShiftMove> = []
+    for i in 0u32..7 {
+        let r = base.Rect { x: i.to_f32() * 10.0, y: 0.0, w: 1.0 + i.to_f32(), h: 1.0 }
+        many.push(ShiftMove { node: base.NodeId { ix: i }, from: r, to: r.offset(0.0, 5.0) })
+    }
+    let best = shift_sources(many)
+    assert best.len() == 5 && best[0].node.ix == 6 && best[4].node.ix == 2
+}
+
+test "layout shifts: one after a click has recent input, and a later observer gets it too" {
+    let p = input_page("<div id=a></div><div id=b style='height:100px;background:red'></div><button id=x onclick=\"a.style.height='60px'\">more</button>")?
+    defer p.close()
+    p.wait(.Load, 1000)?
+    let _ = p.evaluate("new PerformanceObserver(() => {}).observe({ type: 'layout-shift' }); 1")?
+    p.wait(.Delay(50), 1000)?
+    p.click_at(60.0, 30.0)?
+    p.wait(.Delay(50), 1000)?
+    let _ = p.evaluate(SHIFTS_SEEN)?
+    assert p.evaluate("shifts(); [seen.length, seen[0].hadRecentInput, seen[0].lastInputTime > 0, seen[0].value > 0].join()")? == "\"1,true,true,true\""
+}

@@ -19,7 +19,7 @@ pub struct FrameWork {
     pub fresh: bool = false
 }
 @derive(Copy, Eq)
-pub enum WatchKind { Resize, Intersection }
+pub enum WatchKind { Resize, Intersection, Shift }
 /// An observer with targets. It stays alive though no script holds it.
 @derive(Copy)
 pub struct Watcher { pub doc: u32, pub kind: WatchKind, pub handle: Handle, pub keep: js.Root }
@@ -184,7 +184,10 @@ pub fn run_frame(mut rt: js.Runtime, handles: [u32], stamp: f64) {
     // it starts, like something that stands still.
     begin_pending(mut rt.host, false)
     flush_notes(mut rt)
-    if watched(rt.host) { intersection_step(mut rt, stamp) }
+    if watched(rt.host) {
+        intersection_step(mut rt, stamp)
+        shift_step(mut rt)
+    }
     settle(mut rt)
     focus_fixup(mut rt)
     let end = now()
@@ -197,6 +200,8 @@ priv fn resize_events(mut rt: js.Runtime) {
     let old = rt.host.cssom.frames.get_view(doc)
     let changed = if old is .Some(f) { f.size != size } else { false }
     if !changed { return }
+    let at = Performance_now(rt)
+    shift_input(mut rt, at)
     let media = if old is .Some(f) { f.media } else { rt.host.view.css.media }
     rt.host.cssom.frames.insert(doc, FrameWork { size, media, fresh: true })
     let _ = fire_event(mut rt, WINDOW, "resize", false, false, false)
@@ -235,7 +240,11 @@ pub fn watch(mut rt: js.Runtime, kind: WatchKind, handle: Handle, on: bool) {
         return
     }
     if !on { return }
-    let v = if kind is .Resize { wrap_resize_observer(mut rt, handle) } else { wrap_intersection_observer(mut rt, handle) }
+    let v = match kind {
+        .Resize => wrap_resize_observer(mut rt, handle)
+        .Intersection => wrap_intersection_observer(mut rt, handle)
+        .Shift => wrap_performance_entry(mut rt, handle)
+    }
     let keep = rt.root(v)
     rt.host.cssom.watchers.push(Watcher { doc, kind, handle, keep })
 }
