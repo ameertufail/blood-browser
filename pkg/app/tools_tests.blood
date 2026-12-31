@@ -408,6 +408,24 @@ test "select skips verification after navigation replaces the document" {
     }
 }
 
+test "MCP upload leaves a file input of a disabled fieldset alone, but not one in its first legend" {
+    let c = Cdp {
+        id: "target", config: CdpPageConfig {}, objects: Map.new(), functions: Map.new()
+        net: NetLog { reqs: Map.new() }, streams: Map.new(), cover: Coverage { used: Set.new() }
+        trace: Trace { events: std.bytes.Bytes.new(), before: Map.new() }, tx: std.bytes.Bytes.new(), rng: 0
+    }
+    c.frames.push(FrameRec { doc: 0, id: "target", loader: "first", url: "http://127.0.0.1:8080/form" })
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: true })
+    defer p.close()
+    let _ = p.set_content("<fieldset disabled><legend><input id=a type=file></legend><input id=b type=file></fieldset>", "http://127.0.0.1:8080/form")
+    let args = std.json.Value.parse("{\"filename\":\"a.txt\",\"data\":\"aGk=\"}")?
+    let kept = tool_nodes(c, mut p, std.json.Value.parse("{\"selector\":\"#b\"}")?, true)?
+    assert (try tool_action(mut c, mut p, "upload", args.clone(), kept[0])).is_err()
+    let open = tool_nodes(c, mut p, std.json.Value.parse("{\"selector\":\"#a\"}")?, true)?
+    tool_action(mut c, mut p, "upload", args, open[0])?
+    assert p.evaluate("[document.querySelector('#a').files.length,document.querySelector('#b').files.length]")? == "[1,0]"
+}
+
 test "MCP forms and select treat options inside a disabled optgroup as disabled" {
     let c = Cdp {
         id: "target", config: CdpPageConfig {}, objects: Map.new(), functions: Map.new()

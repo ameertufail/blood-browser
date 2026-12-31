@@ -317,6 +317,7 @@ priv fn tool_action(mut c:Cdp,mut p:web.Page,name:str,args:std.json.Value,a:Node
     }
     if name == "upload" {
         if tag != "input" || ty != "file" { fail invalid_arg("Choose a file input.") }
+        if web.control_disabled(p.host.doc,n) { fail inactive() }
         let file = j_str(args,"filename")
         if file == "" || file != safe_name(file) || file.contains(":") { fail invalid_arg("Use a plain filename, not a path.") }
         let bytes = std.enc.base64_decode_vec(j_str(args,"data"),.Standard) ?? fail invalid_arg("Provide base64-encoded content.")
