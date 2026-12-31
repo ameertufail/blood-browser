@@ -10,7 +10,7 @@ priv fn as_output(end: End) -> Output {
     }
 }
 
-/// A page's own process stops at the deadline too, and then needs a moment to hand over what it has or say what happened.
+/// For `--console`: a page's own process gives up at the deadline too, and then needs a moment to say what happened.
 priv const BATCH_GRACE: u64 = 2_000_000_000
 
 priv enum BatchStep { Print(Finished), GiveUp, Wait }
@@ -22,6 +22,51 @@ priv fn batch_step(mut p: Pool, done: u64) -> BatchStep {
         if move (try p.finished.swap_remove(i)) is .Ok(f) { return .Print(move f) }
     }
     if p.stats.spawn_failed >= 3 && count(p, .Empty) == p.config.size { .GiveUp } else { .Wait }
+}
+
+/// A page that failed in a way that may pass. Its next try is due at `at`.
+priv struct Again { page: u64, at: u64 }
+
+/// Takes failures that get another try out of the results, before they can be printed.
+priv fn keep_trying(b: Batch, mut p: Pool, mut tries: Vec<u64>, mut again: Vec<Again>, now: u64) {
+    if b.retries == 0 { return }
+    let i: u64 = 0
+    while i < p.finished.len() {
+        let page = p.finished[i].ticket
+        if tries[page - 1] >= b.retries || !end_may_pass(b.job, p.finished[i].end) { i += 1; continue }
+        let _ = try p.finished.swap_remove(i)
+        tries[page - 1] += 1
+        again.push(Again { page, at: now + retry_wait_ms(tries[page - 1]) * 1_000_000 })
+    }
+}
+
+priv fn end_may_pass(job: Job, end: End) -> bool {
+    match end {
+        .Answer(o) => may_pass(job, o.fail, o.status)
+        .TimedOut => may_pass(job, .Timeout, 0)
+        _ => false
+    }
+}
+
+/// A page whose next try is due, or 0.
+priv fn take_due(mut again: Vec<Again>, now: u64) -> u64 {
+    if again.find_index({ a => a.at <= now }) is .Some(i) {
+        if move (try again.swap_remove(i)) is .Ok(a) { return a.page }
+    }
+    0
+}
+
+/// `Pool.pause`, but not past the time of a next try.
+priv fn batch_pause(p: Pool, again: Vec<Again>, now: u64) -> Option<u64> {
+    let best: Option<u64> = p.pause()
+    for a in again {
+        // While no worker is free, the pool knows best when to look again.
+        if a.at <= now && p.idle().is_none() { continue }
+        let t: u64 = if a.at > now { a.at - now } else { 0 }
+        if best is .Some(b) && b <= t { continue }
+        best = .Some(t)
+    }
+    best
 }
 
 priv fn signal_exit(sig: std.sys.Signal) -> u8 {
@@ -39,8 +84,10 @@ priv fn many(b: Batch) -> u8 needs { std.sys.Host, std.os.Libc, std.sys.ProcSys,
     let done: u64 = 0
     let code: u8 = 0
     let events: Vec<std.sys.PollEvent> = []
+    let tries: Vec<u64> = Vec.filled(b.urls.len(), 0)
+    let again: Vec<Again> = []
     while done < b.urls.len() {
-        match move wait_page(b, mut p, mut poller, mut next, done, mut events)? {
+        match move wait_page(b, mut p, mut poller, mut next, done, mut events, mut tries, mut again)? {
             .Ok(f) => {
                 done += 1
                 code = std.num.max(code, emit_batch(b, done, as_output(f.end))?)
@@ -54,7 +101,7 @@ priv fn many(b: Batch) -> u8 needs { std.sys.Host, std.os.Libc, std.sys.ProcSys,
 /// Only mask termination signals while we can poll for them. A blocked stdout
 /// write must still be interruptible; workers also watch for abrupt parent death.
 priv fn wait_page(b: Batch, mut p: Pool, mut poller: std.sys.Poller, mut next: u64, done: u64,
-    mut events: Vec<std.sys.PollEvent>) -> Result<Finished, u8>
+    mut events: Vec<std.sys.PollEvent>, mut tries: Vec<u64>, mut again: Vec<Again>) -> Result<Finished, u8>
     needs { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } fails { std.sys.IoError } {
     let signals = std.sys.Signals.open([.Term, .Int, .Hup])?
     defer { std.sys.Signals.close(move signals) ?? () }
@@ -70,14 +117,19 @@ priv fn wait_page(b: Batch, mut p: Pool, mut poller: std.sys.Poller, mut next: u
         if std.sys.Signals.try_recv(signals)? is .Some(sig) { return .Err(signal_exit(sig)) }
         p.tick(mut poller)
         p.fill(mut poller)
-        while next < b.urls.len() && next < done + p.config.size {
-            let .Some(slot) = p.idle() else { break }
+        while p.idle() is .Some(slot) {
+            let page = take_due(mut again, std.perf.now_ns())
+            if page == 0 {
+                if next >= b.urls.len() || next >= done + p.config.size { break }
+                next += 1
+                page = next
+            }
             let job = b.job.clone()
-            job.url = b.urls[next].clone()
-            next += 1
+            job.url = b.urls[page - 1].clone()
             p.workers[slot].grace = BATCH_GRACE
-            p.give(mut poller, slot, next, job.encode(), std.perf.now_ns() + job.timeout_ms * 1_000_000)
+            p.give(mut poller, slot, page, job.encode(), std.perf.now_ns() + job.timeout_ms * 1_000_000)
         }
+        keep_trying(b, mut p, mut tries, mut again, std.perf.now_ns())
         match move batch_step(mut p, done) {
             .Print(f) => return .Ok(move f)
             .GiveUp => {
@@ -87,7 +139,7 @@ priv fn wait_page(b: Batch, mut p: Pool, mut poller: std.sys.Poller, mut next: u
             .Wait => {}
         }
         events.clear()
-        let _ = std.sys.Poll.wait(mut poller, mut events, p.pause())?
+        let _ = std.sys.Poll.wait(mut poller, mut events, batch_pause(p, again, std.perf.now_ns()))?
         for e in events {
             if e.token.raw == 1 {
                 if std.sys.Signals.try_recv(signals)? is .Some(sig) { return .Err(signal_exit(sig)) }
