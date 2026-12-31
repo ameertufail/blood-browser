@@ -204,6 +204,8 @@ priv fn vertical(mut c:Ctx,b:u32,w:f32,h:f32) -> f32 {
         c.t.lines[i].y = if mode is .SidewaysLr { top + h - l.x - l.w } else { top + l.x }
         c.t.lines[i].w = l.h
         c.t.lines[i].h = l.w
+        // These lines run up: their end is at the top.
+        if mode is .SidewaysLr { c.t.lines[i].hang = 0.0 - l.hang }
         for j in l.from..l.to {
             let r = c.t.frags[j]
             // The upper side of a line that runs down is on its right.

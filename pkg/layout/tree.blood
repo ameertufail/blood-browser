@@ -87,7 +87,18 @@ pub fn LBox.client_width(x:LBox) -> f32 {
 
 /// One line box, relative to the border box of the block that owns it.
 @derive(Copy, Eq, Show)
-pub struct Line { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub baseline: f32, pub from: u32, pub to: u32 }
+pub struct Line {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub baseline: f32
+    pub from: u32
+    pub to: u32
+    /// How much of its length is preserved spaces that hang past the end of the room it has. Nothing scrolls
+    /// to those. Below zero when they stand at the left (or the top) of the line.
+    pub hang: f32 = 0.0
+}
 
 /// A piece of an inline box, text run or atomic inline on one line, relative to the same block.
 @derive(Copy, Eq, Show)
