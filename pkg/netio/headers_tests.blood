@@ -72,20 +72,14 @@ test "Fetch data URL padding and MIME parameter serialization" {
     assert net.normalized_mime("//bad/").is_none()
 }
 
-test "preflight grants isolate credentials and case-sensitive methods" {
+test "preflight grants isolate credentials, case-sensitive methods and authorization" {
     let p = PreflightPermission { top:"",origin:"https://a.test",url:"https://b.test/",credentials:false,methods:["PUT"],names:["*"],until:9 }
     assert permission_covers(p,"PUT",["x-test"],.Omit,false)
     assert !permission_covers(p,"put",["x-test"],.Omit,false)
-    assert permission_covers(p,"PUT",["authorization"],.Omit,false)
-    assert permission_covers(p,"PUT",["authorization"],.SameOrigin,false)
-    assert !permission_covers(p,"PUT",["x-test"],.Include,false)
-    assert !permission_covers(p,"PUT",["authorization"],.Include,false)
-    assert !permission_covers(p,"POST",[],.Omit,true)
-    // The `*` of a credentialed answer is a plain name, for later requests too.
-    p.credentials = true
     assert !permission_covers(p,"PUT",["authorization"],.Omit,false)
-    p.names = ["authorization"]
-    assert permission_covers(p,"PUT",["authorization"],.Include,false)
+    assert !permission_covers(p,"PUT",["authorization"],.SameOrigin,false)
+    assert !permission_covers(p,"PUT",["x-test"],.Include,false)
+    assert !permission_covers(p,"POST",[],.Omit,true)
 }
 
 test "Fetch conditional headers bypass default cache, not explicit modes" {

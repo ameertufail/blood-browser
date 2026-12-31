@@ -96,14 +96,13 @@ priv struct PreflightPermission {
     until: u64
 }
 
-/// As in Chrome, `*` in Access-Control-Allow-Headers also covers `Authorization`; the Fetch
-/// standard wants that one named. For a credentialed request or grant `*` is only a name.
+/// A remembered `*` never covers `Authorization`: as in Chrome, each such request asks again.
 priv fn permission_covers(p: PreflightPermission, method: str, unsafe: Vec<str>, cred: Credentials, forced: bool) -> bool {
     if !p.credentials && cred == .Include { return false }
     if (forced || !simple_method(method)) && !p.methods.contains(method) && !(cred != .Include && p.methods.contains("*")) { return false }
     for n in unsafe {
         if p.names.contains(n) { continue }
-        if p.credentials || !p.names.contains("*") { return false }
+        if n == "authorization" || cred == .Include || !p.names.contains("*") { return false }
     }
     true
 }
@@ -162,6 +161,7 @@ pub fn Io.preflight_answer(mut io: Io, j: u64, status: u16, h: Vec<Header>) -> O
         if !net.mime_token(v) { return .Some("invalid Access-Control-Allow-Headers") }
         headers.push(net.lower(v))
     }
+    // As in Chrome, `*` in a fresh answer covers `Authorization` too; the Fetch standard wants it named.
     for n in unsafe_names(io.jobs[j].req) {
         if header_has(names, n) || (cred != .Include && header_has(names, "*")) { continue }
         return .Some("the server did not allow header $n")

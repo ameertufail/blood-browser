@@ -310,7 +310,8 @@ test "a preflight wildcard covers Authorization only without credentials" {
         std.sim.Env.seed(1)
         for cred in [Credentials.Omit, Credentials.SameOrigin] {
             let (why, kept) = authorization_preflight(cred, "*")?
-            assert why.is_none() && kept
+            // Accepted for this request, but the next one asks again.
+            assert why.is_none() && !kept
         }
         let (refused, granted) = authorization_preflight(.Include, "*")?
         assert refused == .Some("the server did not allow header authorization") && !granted
