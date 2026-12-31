@@ -200,3 +200,70 @@ test "Page.setLifecycleEventsEnabled replays networkAlmostIdle independently of 
         assert replay_lifecycle(mut c, mut p, Steps { commit: true, dom: true, load: true, almost: true, idle: true })? == ["commit", "DOMContentLoaded", "load", "networkAlmostIdle", "networkIdle"]
     }
 }
+
+/// The last request a page under test asked for: they are all held.
+priv fn last_held(p: web.Page) -> net.Request {
+    p.host.io.tap.held[p.host.io.tap.held.len() - 1].1.clone()
+}
+
+test "a reload repeats the POST of the document until replaceState" {
+    let url = "https://a.test/post"
+    let c = Cdp {
+        id: "target", config: CdpPageConfig {}, objects: Map.new(), functions: Map.new()
+        net: NetLog { reqs: Map.new() }, streams: Map.new(), cover: Coverage { used: Set.new() }
+        trace: Trace { events: std.bytes.Bytes.new(), before: Map.new() }, tx: std.bytes.Bytes.new(), rng: 0
+    }
+    c.started = true
+    c.frames.push(FrameRec { doc: 0, id: "target", loader: "first", url: url.clone() })
+    c.frames[0].seen = Steps { commit: true, dom: true, load: true }
+    let post = net.Request {
+        url: url.clone(), method: "POST", body: [1, 0, 3], blob_upload: true, disk_parts: [(1u64, 1u64)], referrer: "https://other.test/form", referer_policy: "origin"
+        headers: [net.Header { name: "content-type", value: "multipart/form-data; boundary=x" }, net.Header { name: "Authorization", value: "unused" }]
+    }
+    c.net.reqs.insert(1, ReqRec { id: "first", frame: 0, loader: "first", url: url.clone(), kind: "Document", req: post.clone(), body: std.bytes.Bytes.new() })
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    let _ = p.set_content("<p>posted", url)
+    p.wait(.Load, 2000)?
+    p.host.io.tap.mode = .Hold
+
+    // A client's reload is the first request once more, with its sender.
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let _ = page_domain(mut c, mut p, 0, 0, "Page.reload", std.json.Value.parse("{}")?)?
+    }
+    let sent = last_held(p)
+    assert sent.url == url && sent.method == "POST" && sent.body == post.body
+    assert sent.blob_upload && sent.disk_parts.len() == 1
+    assert sent.headers.len() == 1 && sent.headers[0].name == "content-type"
+    assert sent.referrer == "https://other.test/form" && sent.referer_policy == "origin"
+
+    // A script's comes from the document. A fragment changes nothing.
+    for (code, method) in [("location.reload()", "POST"), ("location.hash = 'part'; location.reload()", "POST"), ("location.href = '/post'", "GET"),
+                           ("history.replaceState(null, '', location.href); location.reload()", "GET")] {
+        let _ = p.evaluate("$code; 1")?
+        page_wishes(mut c, mut p)
+        let next = last_held(p)
+        assert next.method == method && next.body.is_empty() == (method == "GET")
+        assert next.referrer.starts_with(url)
+        assert next.url.starts_with(url)
+    }
+}
+
+test "a POST is not repeated at another address or once a redirect made it a GET" {
+    let c = Cdp {
+        id: "target", config: CdpPageConfig {}, objects: Map.new(), functions: Map.new()
+        net: NetLog { reqs: Map.new() }, streams: Map.new(), cover: Coverage { used: Set.new() }
+        trace: Trace { events: std.bytes.Bytes.new(), before: Map.new() }, tx: std.bytes.Bytes.new(), rng: 0
+    }
+    c.frames.push(FrameRec { doc: 0, id: "target", loader: "first", url: "https://a.test/post" })
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: false, visuals: false })
+    defer p.close()
+    for (to, redirected, method) in [("https://a.test/post#x", false, "POST"), ("https://a.test/other", false, "GET"), ("https://a.test/post", true, "GET")] {
+        let head = net.Head { url: "https://a.test/post", status: 200, status_text: "OK", protocol: "h2", redirected, headers: [] }
+        c.net.reqs.insert(1, ReqRec { id: "first", frame: 0, loader: "first", url: "https://a.test/post", kind: "Document", head: .Some(move head)
+            req: net.Request { url: "https://a.test/post", method: "POST", body: [1] }, body: std.bytes.Bytes.new() })
+        let req = net.Request { url: base.own(to) }
+        repeat_post(c, mut p, 0, mut req)
+        assert req.method == method && req.body.is_empty() == (method == "GET")
+    }
+}

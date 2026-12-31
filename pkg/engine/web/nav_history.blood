@@ -708,10 +708,11 @@ priv fn commit_ask(mut rt: js.Runtime, ask: NavAsk, taken: bool) fails { js.Thro
         .Traverse => {
             rt.host.doc.url = ask.url.clone()
             drop_state(mut rt)
-            rt.host.view.scripts.moves = rt.host.view.scripts.moves.wrapping_add(1)
+            rt.host.view.scripts.moves = rt.host.view.scripts.moves.wrapping_add(2)
         }
         .Reload => {}
     }
+    if ask.kind is .Push | .Replace && (taken || !ask.hash) { rt.host.view.scripts.moves = rt.host.view.scripts.moves | 1 }
     if heard {
         if ask.kind is .Push | .Replace || !ask.state.is_undefined() && ask.kind is .Reload { keep_state(mut rt, ask.state)? }
         say_committed(mut rt)

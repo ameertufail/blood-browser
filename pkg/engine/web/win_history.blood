@@ -104,7 +104,7 @@ priv fn history_write(mut rt: js.Runtime, move url: str, data: js.Value, replace
     drop_state(mut rt)
     rt.host.platform.realm.nav.state = .Some(rt.root(data))
     rt.host.doc.url = move url
-    rt.host.view.scripts.moves = rt.host.view.scripts.moves.wrapping_add(1)
+    rt.host.view.scripts.moves = rt.host.view.scripts.moves.wrapping_add(2)
 }
 
 priv fn hash_event(mut rt: js.Runtime, old: str) {

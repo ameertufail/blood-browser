@@ -15,8 +15,8 @@ priv fn same_but_fragment(a: str, b: str) -> bool {
 }
 
 /// Start going somewhere. The old document stays until the new one's response is here. Gives the
-/// answer to `Page.navigate` when there is one already.
-priv fn navigate(mut c: Cdp, mut p: web.Page, frame: u32, url: str, referrer: str, session: u32, cmd: i64, force_load: bool = false, policy: str = "") -> Option<str> fails { CdpError } {
+/// answer to `Page.navigate` when there is one already. `again`: the frame loads its document once more.
+priv fn navigate(mut c: Cdp, mut p: web.Page, frame: u32, url: str, referrer: str, session: u32, cmd: i64, force_load: bool = false, policy: str = "", again: bool = false) -> Option<str> fails { CdpError } {
     // A client's own navigation adds to the history, whatever a script had begun.
     if session != 0 { let doc = c.frames[frame].doc; p.host.view_at(doc) { v => v.arrival = .Auto } }
     let u = std.url.parse(url) catch { std.Malformed { .. } => fail cdp_fail("Cannot navigate to invalid URL") }
@@ -49,6 +49,7 @@ priv fn navigate(mut c: Cdp, mut p: web.Page, frame: u32, url: str, referrer: st
             req.headers = f.headers.clone()
             take_body(mut req, f)
         }
+        if again { repeat_post(c, mut p, frame, mut req) }
         // A service worker may answer for frames as it does for the page.
         let start_ns = std.perf.now_ns()
         let id = p.host.start_control_navigation(move req)
@@ -139,11 +140,41 @@ priv fn navigate(mut c: Cdp, mut p: web.Page, frame: u32, url: str, referrer: st
         req.headers = f.headers.clone()
         take_body(mut req, f)
     }
+    if again { repeat_post(c, mut p, 0, mut req) }
     req.cache = c.net.reload
+    let from = req.referrer.clone()
     let start_ns = std.perf.now_ns()
     let id = p.host.start_control_navigation(move req)
-    c.nav = .Some(Nav { req: id.raw, frame, url: target, referrer: base.own(referrer), loader, session, cmd, start_ns })
+    c.nav = .Some(Nav { req: id.raw, frame, url: target, referrer: from, loader, session, cmd, start_ns })
     .None
+}
+
+/// Loading a document again repeats the POST that brought it, with its body, as Chrome does.
+priv fn repeat_post(c: Cdp, mut p: web.Page, frame: u32, mut req: net.Request) {
+    let doc = c.frames[frame].doc
+    let moves: u32 = 0
+    p.host.view_at(doc) { v => moves = v.scripts.moves }
+    // After `history.pushState` or `replaceState` the entry is a plain GET.
+    if moves & 1 != 0 { return }
+    for r in c.net.reqs.values_view() {
+        if r.id != c.frames[frame].loader || r.req.method != "POST" { continue }
+        // Another address: this isn't the document's own any more.
+        if req.url[..req.url.find("#") ?? req.url.len()] != r.req.url[..r.req.url.find("#") ?? r.req.url.len()] { return }
+        // A redirect that the transport followed by itself may have made it a GET.
+        if r.head is .Some(h) && h.redirected && r.req.chain.hops == 0 { return }
+        let policy = req.referer_policy.clone()
+        // Like a redirect that keeps the method: the body and its type, no other headers.
+        redirect_upload(mut req, r.req, 307)
+        if c.requested == "" {
+            // For a client the first sender counts, for cookies and `Origin` too.
+            req.referrer = r.req.referrer.clone()
+        } else {
+            // `location.reload()`: the document itself asks.
+            req.referer_policy = move policy
+            req.referer_source = "about:client"
+        }
+        return
+    }
 }
 
 /// The old documents of the page go; `loader` names the new one.
@@ -498,8 +529,11 @@ priv fn page_wishes(mut c: Cdp, mut p: web.Page) {
             c.frames[i].go = .None
             if i == 0 && c.nav is .Some(active) && active.cmd != 0 { continue }
             let repeat = url == c.frames[i].url
+            let doc = c.frames[i].doc
+            let again = false
+            p.host.view_at(doc) { v => again = v.arrival is .Reload }
             c.requested = "scriptInitiated"
-            let _ = try navigate(mut c, mut p, i.to_u32(), url, source.url, 0, 0, repeat, source.policy)
+            let _ = try navigate(mut c, mut p, i.to_u32(), url, source.url, 0, 0, repeat, source.policy, again)
             c.requested = ""
         }
     }

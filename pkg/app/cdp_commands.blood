@@ -189,7 +189,7 @@ priv fn page_domain(mut c: Cdp, mut p: web.Page, session: u32, id: i64, method: 
             p.host.view.arrival = .Reload
             // A page is reloaded even when its address has a fragment.
             c.frames[0].url = ""
-            let _ = navigate(mut c, mut p, 0, url, from, 0, 0)?
+            let _ = navigate(mut c, mut p, 0, url, from, 0, 0, false, "", true)?
             c.frames[0].url = back
         }
         "Page.stopLoading" => if c.nav is .Some(n) {
