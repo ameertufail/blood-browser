@@ -938,7 +938,7 @@ priv fn Ctx.place_line(mut c: Ctx, k: Cont, q: Ifc, p0: Pos, fill: Fill, l: f32,
     let i = p0.i
     let trail: f32 = 0.0
     let trail_piece = NONE
-    // Preserved spaces at the end of the line so far, over all its text items.
+    // Preserved spaces and tabs at the end of the line so far, over all its text items.
     let hang: f32 = 0.0
     while i < q.to && (i < end.i || i == end.i && end.g > 0 || i == end.i && end.s > c.items[i].s0) {
         let it = c.items[i]
@@ -955,7 +955,6 @@ priv fn Ctx.place_line(mut c: Ctx, k: Cont, q: Ifc, p0: Pos, fill: Fill, l: f32,
                 c.pieces.push(Piece { frag: fr, ib: cur, item: i, kind: .Open, asc: 0.0, desc: 0.0, shift: 0.0, edge: 0, level: it.level, before: margin.l, after: border.l + padding.l, spaces: 0 })
                 c.t.frags[fr].x = x
                 x += border.l + padding.l
-                if margin.l + border.l + padding.l != 0.0 { hang = 0.0 }
             }
             .Close => {
                 let bx: view LBox = c.t.boxes[it.box]
@@ -1041,7 +1040,7 @@ priv fn Ctx.place_line(mut c: Ctx, k: Cont, q: Ifc, p0: Pos, fill: Fill, l: f32,
                 c.pieces.push(Piece { frag: fr, ib: cur, item: i, kind: .Text, asc: 0.0, desc: 0.0, shift: 0.0, edge: 0, level: it.level, before: 0.0, after: 0.0, spaces: 0 })
                 x += w
                 trail = 0.0
-                hang = 0.0
+                hang = if ts.ws is .PreWrap { hang + w } else { 0.0 }
             }
             .Atom => {
                 let b = it.box

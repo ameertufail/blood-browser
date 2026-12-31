@@ -76,6 +76,51 @@ test "a box placed against an inline box with hanging spaces still scrolls" {
     assert t.boxes[t.of_node[b]].scroll_w == 170.0
 }
 
+test "a box placed over the hanging spaces of an inline box still scrolls" {
+    for rtl in [false,true] {
+        let p = hanging_page(.PreWrap)
+        if rtl { p.s.texts[0].direction = .Rtl }
+        let b = add(mut p,0,sized(100.0,60.0))
+        let s = style(.Inline)
+        s.position = .Relative
+        let span = element(mut p,b,"span",move s)
+        let _ = words(mut p,span,"aaaaaaaaaaa    ")
+        let over = sized(20.0,10.0)
+        over.position = .Absolute
+        over.inset[0] = .Len(.Px(0.0))
+        over.inset[if rtl { 1u64 } else { 3 }] = .Len(.Px(90.0))
+        let _ = add(mut p,span,move over)
+        let t = solve(p)
+        let w = t.boxes[t.of_node[b]].scroll_w
+        assert w > 109.9 && w < 110.1
+    }
+}
+
+test "padding that opens between hanging spaces scrolls without the spaces" {
+    let p = hanging_page(.PreWrap)
+    let b = add(mut p,0,sized(100.0,60.0))
+    let _ = words(mut p,b,"aaaaaaaaaaa  ")
+    let s = style(.Inline)
+    s.padding[3] = .Px(10.0)
+    let span = element(mut p,b,"span",move s)
+    let _ = words(mut p,span,"  ")
+    let t = solve(p)
+    let w = t.boxes[t.of_node[b]].scroll_w
+    assert w > 107.0 && w < 109.0
+}
+
+test "a tab that hangs past the end of a line scrolls only where white space doesn't hang" {
+    for ws in [css.WhiteSpace.PreWrap,css.WhiteSpace.Pre] {
+        let p = hanging_page(ws)
+        let b = add(mut p,0,sized(100.0,60.0))
+        let n = words(mut p,b,"aaaaaaaaaaa\t")
+        let t = solve(p)
+        let w = t.boxes[t.of_node[b]].scroll_w
+        if ws is .PreWrap { assert w == 100.0 } else { assert w > 106.0 }
+        assert rect(t,n).w > 106.0
+    }
+}
+
 test "hanging spaces don't scroll to the left in right-to-left text" {
     let p = hanging_page(.PreWrap)
     p.s.texts[0].direction = .Rtl

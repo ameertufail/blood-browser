@@ -532,12 +532,12 @@ priv fn overflow(mut c: Ctx, styles: css.Styles) {
                 // Where it begins: before the padding edge it is overflow to the left or top.
                 let low_x = x.x - l
                 let low_y = x.y - t
-                // Hanging spaces don't scroll, but what is placed against an inline box still does.
+                // Hanging spaces don't scroll. What is placed against an inline box has widened its reach below.
                 if reach.get_view(b) is .Some(e) {
-                    if w <= x.w + EPS { right = fmin(right,e.r) }
-                    if h <= x.h + EPS { bottom = fmin(bottom,e.b) }
-                    if l == 0.0 { low_x = fmax(low_x,e.l) }
-                    if t == 0.0 { low_y = fmax(low_y,e.t) }
+                    right = fmin(right,e.r)
+                    bottom = fmin(bottom,e.b)
+                    low_x = fmax(low_x,e.l)
+                    low_y = fmax(low_y,e.t)
                 }
                 if c.st(b).transformed && x.style < styles.pool.len() &&
                     !(x.kind is .Text | .Inline | .Break | .WordBreak | .Marker) &&
@@ -564,6 +564,15 @@ priv fn overflow(mut c: Ctx, styles: css.Styles) {
                         low_y = fmin(low_y,x.y - c.w[b].ry)
                     }
                 }
+                // `right` and the others are relative to `p`, its reach to the block around it.
+                let wider = base.Edges { t:0.0,r:0.0,b:0.0,l:0.0 }
+                let held = false
+                if reach.get_view(p) is .Some(e) {
+                    let at = c.t.boxes[p]
+                    wider = base.Edges { t:fmin(e.t,at.y + low_y),r:fmax(e.r,at.x + right),b:fmax(e.b,at.y + bottom),l:fmin(e.l,at.x + low_x) }
+                    held = true
+                }
+                if held { reach.insert(p,wider) }
                 if back & 1 == 0 { c.t.boxes[p].scroll_w = fmax(c.t.boxes[p].scroll_w,right - bd.l) }
                 if back & 2 == 0 { c.t.boxes[p].scroll_h = fmax(c.t.boxes[p].scroll_h,bottom - bd.t) }
                 left[p] = fmax(left[p],bd.l - low_x)
