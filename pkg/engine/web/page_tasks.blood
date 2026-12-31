@@ -20,6 +20,8 @@ pub enum Task {
     HtmlResources
     /// Outermost `<svg>` elements of a document that has loaded: parser_events.blood.
     Drawings(Vec<base.NodeId>)
+    /// The parser stands at the start tag of a custom element: parser_events.blood.
+    Elements
     /// The parser made slots: their first nodes are a change.
     Slots
     /// The page has loaded: a field with `autofocus` needn't wait for the next frame.

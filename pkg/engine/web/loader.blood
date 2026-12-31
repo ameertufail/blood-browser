@@ -300,6 +300,11 @@ pub fn Host.parse_more(mut h: Host) {
                 if !h.unsettled && !h.view.scripts.parser_edits.is_empty() { h.view.scripts.due = node; return }
                 parsed_script(mut h, node)
             }
+            .Custom => {
+                scan(mut h, false)
+                // When no script can run any more, the parser makes it itself.
+                if !h.unsettled && !h.view.sandbox_scripts && !h.tools.scripts_off { h.view.scripts.due = h.doc.root; return }
+            }
             .Done => {
                 if h.view.parser[0].is_cut() { h.note("the document is too large: the end of it was left out") }
                 h.view.parser.clear()
