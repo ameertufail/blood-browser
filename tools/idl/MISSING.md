@@ -43,9 +43,8 @@ Written by `tools/idl/gen.py`: members of `tools/idl/*.idl` with no Blood functi
 
 ## performance
 
-- **LayoutShiftAttribution**: node, previousRect, currentRect
 - **LargestContentfulPaint**: toJSON(), presentationTime
-- **LayoutShift**: value, hadRecentInput, lastInputTime, sources, toJSON()
+- **LayoutShift**: toJSON()
 - **PerformanceEventTiming**: targetSelector, toJSON()
 - **PerformanceLongTaskTiming**: startTime, duration, name, entryType, toJSON()
 - **PerformancePaintTiming**: toJSON(), presentationTime, renderTime

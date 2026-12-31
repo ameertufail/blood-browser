@@ -70,6 +70,7 @@ pub fn PerformanceEntry_to_json(mut rt: js.Runtime, this: Handle) -> js.Value {
         "longtask" => ["attribution"]
         "taskattribution" => ["containerType", "containerSrc", "containerId", "containerName"]
         "event" | "first-input" => ["interactionId", "processingStart", "processingEnd", "cancelable"]
+        "layout-shift" => ["value", "hadRecentInput", "lastInputTime", "sources"]
         "largest-contentful-paint" => ["renderTime", "loadTime", "size", "id", "url"]
         _ => []
     }
@@ -234,7 +235,7 @@ priv fn perf_list(mut rt: js.Runtime, from: Handle, name: Option<str>, kind: Opt
     if from.is_none() {
         for item in rt.host.platform.realm.timeline {
             // Those only observers get.
-            if rt.host.slots.performance_entry.at[item.0.ix].kind is "event" | "largest-contentful-paint" | "longtask" { continue }
+            if rt.host.slots.performance_entry.at[item.0.ix].kind is "event" | "largest-contentful-paint" | "layout-shift" | "longtask" { continue }
             if matches_entry(rt.host.slots.performance_entry.at[item.0.ix], name, kind) { out.push(rt.rooted(item.1)) }
         }
     } else {
@@ -274,7 +275,7 @@ pub fn PerformanceObserver_new(mut rt: js.Runtime, cb: js.Value) -> Handle fails
     if !rt.is_callable(cb) { fail rt.type_error("Expected a callback") }
     add_performance_observer(mut rt, PerformanceObserver { callback: cb })
 }
-priv fn entry_types() -> Vec<str> { ["event", "first-input", "largest-contentful-paint", "longtask", "mark", "measure", "navigation", "paint", "resource", "visibility-state"] }
+priv fn entry_types() -> Vec<str> { ["event", "first-input", "largest-contentful-paint", "layout-shift", "longtask", "mark", "measure", "navigation", "paint", "resource", "visibility-state"] }
 
 priv fn schedule_observer(mut rt: js.Runtime, i: u32) {
     if rt.host.slots.performance_observer.at[i].scheduled { return }

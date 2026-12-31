@@ -1,0 +1,232 @@
+/// `layout-shift` entries: how much of the window moved without a person having asked, after the Layout Instability
+/// standard. Each frame compares where things are with the frame before. Only pages that ask for these entries pay.
+/// The state is an entry nobody sees, kept by a `Watcher`: `numbers` has the places, `start` the time of the last input.
+namespace web
+
+/// Numbers in a place: the node, its corner in the flow, its corner in the window, and what shows of it there.
+const PLACE_LEN: u64 = 9
+/// Less than this many pixels isn't a move.
+const SHIFT_LEAST: f32 = 3.0
+
+@derive(Copy)
+priv struct ShiftPlace { node: base.NodeId, flow: base.Point, seen: base.Point, rect: base.Rect }
+@derive(Copy)
+priv struct ShiftMove { node: base.NodeId, from: base.Rect, to: base.Rect }
+
+priv fn shifts_watched(h: Host) -> bool { !watchers_of(h, .Shift).is_empty() }
+priv fn shifts_wanted(mut rt: js.Runtime) {
+    if rt.host.platform.realm.worker_cls != 0 || shifts_watched(rt.host) { return }
+    let h = rt.host.slots.performance_entry.add(PerformanceEntry {}, CLS_PERFORMANCE_ENTRY)
+    watch(mut rt, .Shift, h, true)
+    observed(mut rt)
+    // What this same task still changes is a shift from what shows now.
+    if rt.host.view.phase is .Complete { shift_step(mut rt) }
+    rt.host.request_frame(0.0)
+}
+/// A person did something, or the window has another size.
+priv fn shift_input(mut rt: js.Runtime, at: f64) {
+    for w in watchers_of(rt.host, .Shift) { rt.host.slots.performance_entry.at[w.ix].start = at }
+}
+
+priv fn shift_step(mut rt: js.Runtime) {
+    let list = watchers_of(rt.host, .Shift)
+    if list.is_empty() || !(rt.host.view.phase is .Interactive | .Complete) { return }
+    // Nothing is painted before the style sheets are there.
+    if rt.host.view.sheets.any({ s => !s.dead && s.state is .Loading }) { return }
+    rt.host.layout_for("observers")
+    let size = rt.host.view.size
+    let state = list[0].ix
+    let before = std.mem.take(mut rt.host.slots.performance_entry.at[state].numbers)
+    let after: Vec<f64> = []
+    let moves: Vec<ShiftMove> = []
+    let far: f64 = 0.0
+    let k: u64 = 0
+    // Both lists are in the order of the nodes' numbers.
+    for p in shift_places(mut rt.host) {
+        let id = p.node.ix.to_f64()
+        while k < before.len() && before[k] < id { k += PLACE_LEN }
+        if k < before.len() && before[k] == id {
+            let old = shift_place(before, k)
+            if shift_of(old, p) is .Some(d) {
+                far = std.num.max(far, d)
+                moves.push(ShiftMove { node: p.node, from: old.rect, to: p.rect })
+            }
+        }
+        for x in [p.flow.x, p.flow.y, p.seen.x, p.seen.y, p.rect.x, p.rect.y, p.rect.w, p.rect.h] {
+            if after.len() % PLACE_LEN == 0 { after.push(id) }
+            after.push(x.to_f64())
+        }
+    }
+    rt.host.slots.performance_entry.at[state].numbers = move after
+    if moves.is_empty() || rt.host.platform.realm.timeline.len() >= 4096 { return }
+    let longest = std.num.max(size.w, size.h).to_f64()
+    let score = shifted_part(moves, size) * std.num.min(far / longest, 1.0)
+    if !(score > 0.0) { return }
+    let sources: Vec<js.Value> = []
+    for m in shift_sources(moves) {
+        let a = new_rect(mut rt, m.from, CLS_DOM_RECT_READ_ONLY)
+        let b = new_rect(mut rt, m.to, CLS_DOM_RECT_READ_ONLY)
+        let from = wrap_dom_rect_read_only(mut rt, a)
+        let to = wrap_dom_rect_read_only(mut rt, b)
+        let detail = wrap_node(mut rt, m.node)
+        let h = rt.host.slots.performance_entry.add(PerformanceEntry { detail, metrics: [from, to] }, CLS_LAYOUT_SHIFT_ATTRIBUTION)
+        sources.push(wrap_performance_entry(mut rt, h))
+    }
+    let now = Performance_now(rt)
+    let input = rt.host.slots.performance_entry.at[state].start
+    let recent = input > 0.0 && now - input < 500.0
+    let detail = web.bind.array(mut rt, sources, true)
+    let h = rt.host.slots.performance_entry.add(PerformanceEntry { name: "layout-shift", kind: "layout-shift", start: now, detail, numbers: [score, if recent { 1.0 } else { 0.0 }, input] }, CLS_LAYOUT_SHIFT)
+    publish_entry(mut rt, h)
+}
+
+priv fn shift_place(v: [f64], k: u64) -> ShiftPlace {
+    ShiftPlace {
+        node: base.NodeId { ix: v[k].to_u32() }
+        flow: base.Point { x: v[k + 1].to_f32(), y: v[k + 2].to_f32() }
+        seen: base.Point { x: v[k + 3].to_f32(), y: v[k + 4].to_f32() }
+        rect: base.Rect { x: v[k + 5].to_f32(), y: v[k + 6].to_f32(), w: v[k + 7].to_f32(), h: v[k + 8].to_f32() }
+    }
+}
+/// How far something moved. Scrolling and transforms move it in the window only, and a scroll offset that makes up for
+/// new content moves it in the flow only: neither is a shift.
+priv fn shift_of(a: ShiftPlace, b: ShiftPlace) -> Option<f64> {
+    let x = std.f32.min((b.flow.x - a.flow.x).abs(), (b.seen.x - a.seen.x).abs())
+    let y = std.f32.min((b.flow.y - a.flow.y).abs(), (b.seen.y - a.seen.y).abs())
+    if x < SHIFT_LEAST && y < SHIFT_LEAST { return .None }
+    let came = no_area(a.rect)
+    let went = no_area(b.rect)
+    if came && went { return .None }
+    // Sideways in or out of the window, as in a carousel, doesn't count.
+    if (came || went) && y < SHIFT_LEAST { return .None }
+    .Some(std.f32.max(x, y).to_f64())
+}
+priv fn no_area(r: base.Rect) -> bool { !(r.w > 0.0 && r.h > 0.0) }
+
+/// Boxes and text that show something, from the current layout.
+priv fn shift_places(mut h: Host) -> Vec<ShiftPlace> {
+    let out: Vec<ShiftPlace> = []
+    let plain = IntersectionObserver {}
+    let port = base.Rect { x: 0.0, y: 0.0, w: h.view.size.w, h: h.view.size.h }
+    let none = base.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let count = std.num.min(h.view.tree.of_node.len(), h.doc.nodes.len())
+    for i in 0..count {
+        if out.len() >= 20_000 { break }
+        let b = h.view.tree.of_node[i]
+        let n = base.NodeId { ix: i.to_u32() }
+        if b == layout.NONE || !shift_counts(h, n, b) { continue }
+        let text = h.view.tree.boxes[b].kind is .Text
+        let at = if text { line_owner(h, b) } else { b }
+        if at == layout.NONE { continue }
+        let r = base.Rect { x: 0.0, y: 0.0, w: h.view.tree.boxes[b].w, h: h.view.tree.boxes[b].h }
+        if text {
+            if h.o.layout_mode is .Demand | .Batch { index_lines(mut h.view.inline_reads, h.view.tree, at) }
+            let rects = frag_rects(h, b, at)
+            if rects.is_empty() { continue }
+            r = rects[0]
+        }
+        // The corner where the content begins.
+        let s = h.view.tree.boxes[at].style
+        let x = if s < h.view.styles.pool.len() && h.view.styles.texts[h.view.styles.pool[s].text].direction is .Rtl { r.right() } else { r.x }
+        let m = if text { fragment_matrix(h, at) } else { box_matrix(h, at, layout.NONE) }
+        let rect = shared_rect(h, plain, n, port) ?? none
+        out.push(ShiftPlace { node: n, flow: flow_place(h, at, x, r.y), seen: m.apply(x, r.y), rect })
+    }
+    out
+}
+/// Where a point of box `b` is in the page, without scroll offsets and transforms.
+priv fn flow_place(h: Host, b: u32, x: f32, y: f32) -> base.Point {
+    let out = base.Point { x, y }
+    let at = b
+    while at != layout.NONE {
+        out.x += h.view.tree.boxes[at].x
+        out.y += h.view.tree.boxes[at].y
+        at = h.view.tree.boxes[at].origin
+    }
+    out
+}
+priv fn shift_counts(h: Host, n: base.NodeId, b: u32) -> bool {
+    let x: view layout.LBox = h.view.tree.boxes[b]
+    if x.style >= h.view.styles.pool.len() || x.kind is .Inline | .Break | .WordBreak | .Viewport { return false }
+    let s: view css.ComputedStyle = h.view.styles.pool[x.style]
+    if !(h.view.styles.texts[s.text].visibility is .Visible) || !connected(h.doc, n) { return false }
+    if x.kind is .Text {
+        if h.doc.text_content(n).trim().is_empty() { return false }
+    } else if x.kind is .Block && x.first == layout.NONE && x.lines_from == x.lines_to && s.background.a == 0 && s.bg_layers.is_empty() &&
+        s.box_shadows.is_empty() && s.overflow_x is .Visible && x.border.t + x.border.r + x.border.b + x.border.l == 0.0 {
+        // An empty box without any decoration.
+        return false
+    }
+    // Sticky boxes move because of scrolling, and nobody sees what is transparent.
+    let at = b
+    while at != layout.NONE {
+        let id = h.view.tree.boxes[at].style
+        if id < h.view.styles.pool.len() && (h.view.styles.pool[id].position is .Sticky || h.view.styles.pool[id].opacity == 0.0) { return false }
+        at = h.view.tree.boxes[at].parent
+    }
+    true
+}
+
+/// The part of the window that all old and new rectangles cover together. Counted in whole pixels, as in Chrome, or in
+/// larger squares for a window of more than four million.
+priv fn shifted_part(moves: Vec<ShiftMove>, size: base.Size) -> f64 {
+    let w = size.w.to_f64()
+    let h = size.h.to_f64()
+    if !(w >= 1.0 && h >= 1.0) { return 0.0 }
+    let step = std.num.max((w * h / 4_000_000.0).sqrt().ceil(), 1.0)
+    let across = (w / step).ceil().to_u64()
+    let down = (h / step).ceil().to_u64()
+    let wide = across + 1
+    // Each rectangle marks its four corners. Summed up, they say how many cover a pixel.
+    let marks: Vec<i32> = Vec.filled(wide * (down + 1), 0i32)
+    for m in moves {
+        for r in [m.from, m.to] {
+            if no_area(r) { continue }
+            let x0 = std.num.min((r.x.to_f64() / step).floor().to_u64(), across)
+            let y0 = std.num.min((r.y.to_f64() / step).floor().to_u64(), down)
+            let x1 = std.num.min((r.right().to_f64() / step).ceil().to_u64(), across)
+            let y1 = std.num.min((r.bottom().to_f64() / step).ceil().to_u64(), down)
+            marks[y0 * wide + x0] += 1
+            marks[y0 * wide + x1] -= 1
+            marks[y1 * wide + x0] -= 1
+            marks[y1 * wide + x1] += 1
+        }
+    }
+    let covered: u64 = 0
+    for y in 0..down {
+        let run: i32 = 0
+        for x in 0..across {
+            let i = y * wide + x
+            run += marks[i]
+            marks[i] = if y > 0 { run + marks[i - wide] } else { run }
+            if marks[i] > 0 { covered += 1 }
+        }
+    }
+    std.num.min(covered.to_f64() * step * step / (w * h), 1.0)
+}
+
+/// The five largest, without those inside another.
+priv fn shift_sources(moves: Vec<ShiftMove>) -> Vec<ShiftMove> {
+    let best: Vec<ShiftMove> = []
+    for m in moves {
+        if best.any({ b => move_holds(b, m) }) { continue }
+        best.retain { b => !move_holds(m, b) }
+        best.push(m)
+        best.sort_by { a, b => if move_area(a) > move_area(b) { Ordering.Less } else if move_area(a) < move_area(b) { Ordering.Greater } else { Ordering.Equal } }
+        if best.len() > 5 { let _ = try best.pop() }
+    }
+    best
+}
+priv fn move_area(m: ShiftMove) -> f64 { m.from.w.to_f64() * m.from.h.to_f64() + m.to.w.to_f64() * m.to.h.to_f64() }
+priv fn move_holds(a: ShiftMove, b: ShiftMove) -> bool { rect_holds(a.from, b.from) && rect_holds(a.to, b.to) }
+priv fn rect_holds(a: base.Rect, b: base.Rect) -> bool {
+    no_area(b) || b.x >= a.x && b.y >= a.y && b.right() <= a.right() && b.bottom() <= a.bottom()
+}
+
+pub fn LayoutShift_value(rt: js.Runtime, this: Handle) -> f64 { entry_number(rt, this, 0) }
+pub fn LayoutShift_had_recent_input(rt: js.Runtime, this: Handle) -> bool { entry_number(rt, this, 1) != 0.0 }
+pub fn LayoutShift_last_input_time(rt: js.Runtime, this: Handle) -> f64 { entry_number(rt, this, 2) }
+pub fn LayoutShift_sources(rt: js.Runtime, this: Handle) -> js.Value { rt.host.slots.performance_entry.at[this.ix].detail }
+pub fn LayoutShiftAttribution_node(rt: js.Runtime, this: Handle) -> js.Value { entry_element(rt, this) }
+pub fn LayoutShiftAttribution_previous_rect(rt: js.Runtime, this: Handle) -> js.Value { rt.host.slots.performance_entry.at[this.ix].metrics[0] }
+pub fn LayoutShiftAttribution_current_rect(rt: js.Runtime, this: Handle) -> js.Value { rt.host.slots.performance_entry.at[this.ix].metrics[1] }
