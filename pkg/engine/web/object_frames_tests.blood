@@ -266,3 +266,50 @@ test "objects: a picture address serving an untyped HTML document uses a frame" 
         assert p.evaluate("o.contentDocument.title")? == "\"Page\""
     }
 }
+
+test "objects: an SVG file behind a picture's address is a picture only if the server calls it one" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<script>var L=[]</script><object id=o onload='L.push(1)' onerror='L.push(2)'></object>")?
+    defer p.close()
+    p.host.io.tap.mode = .Hold
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='30'/>"
+    let count = 0u32
+    for c in [("svg", "", svg.clone()), ("xml", "text/xml", svg.clone())] {
+        let url = "https://events.test/${c.0}.png"
+        let _ = p.evaluate("o.data='$url'")?
+        object_answer(mut p, url, url, c.1, c.2)
+        // The picture's request is over. This one is the frame's.
+        object_answer(mut p, url, url, c.1, c.2)
+        count += 1
+        let _ = p.wait_for_function("L.length===$count", 1000)?
+        assert p.evaluate("L[L.length-1]===1&&o.contentDocument!==null")? == "true"
+    }
+    // Chrome shows an SVG file as a picture here: no document, no scripts.
+    let _ = p.evaluate("o.data='https://events.test/shown.png'")?
+    object_answer(mut p, "https://events.test/shown.png", "https://events.test/shown.png", "image/svg+xml", svg)
+    let _ = p.wait_for_function("L.length===3", 1000)?
+    assert p.evaluate("[L[2],o.contentDocument===null,o.getSVGDocument()===null,o.getBoundingClientRect().width].join()")? == "\"1,true,true,40\""
+    }
+}
+
+test "objects: the element follows an SVG file whose size changes" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<script>var L=[],W=[];function size(n){let r=n.getBoundingClientRect();return r.width+'x'+r.height}</script><div style='width:600px'><object id=o onload='L.push(1)'></object></div>")?
+    defer p.close()
+    p.host.io.tap.mode = .Hold
+    let _ = p.evaluate("o.data='https://events.test/a.svg'")?
+    object_answer(mut p, "https://events.test/a.svg", "https://events.test/a.svg", "image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='30'/>")
+    let _ = p.wait_for_function("L.length===1", 1000)?
+    assert p.evaluate("var d=o.contentDocument,r=d.documentElement;size(o)")? == "\"40x30\""
+    assert p.evaluate("r.setAttribute('width','80');size(o)")? == "\"80x30\""
+    assert p.evaluate("r.setAttribute('viewBox','0 0 10 20');r.removeAttribute('width');size(o)")? == "\"15x30\""
+    assert p.evaluate("r.removeAttribute('height');size(o)")? == "\"600x1200\""
+    assert p.evaluate("var s=d.createElementNS('http://www.w3.org/2000/svg','svg');s.setAttribute('width','70');s.setAttribute('height','60');d.replaceChild(s,r);size(o)")? == "\"70x60\""
+    // An observer hears of it without anyone asking for the size.
+    let _ = p.evaluate("new ResizeObserver(e=>W.push(e[0].contentRect.width)).observe(o)")?
+    let _ = p.wait_for_function("W.length===1", 1000)?
+    let _ = p.evaluate("s.setAttribute('width','33')")?
+    let _ = p.wait_for_function("W.length===2", 1000)?
+    assert p.evaluate("W.join()")? == "\"70,33\""
+    }
+}

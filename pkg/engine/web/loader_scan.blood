@@ -116,7 +116,7 @@ pub fn Host.attr_changed(mut h: Host, n: base.NodeId, name: base.Atom) {
     // A framed SVG contributes its root dimensions to its embedding box.
     if name == base.atom.WIDTH || name == base.atom.HEIGHT || name == base.atom.VIEW_BOX {
         if h.doc.content_type == "image/svg+xml" && object_owner(h).is_some() && n == root_element(h.doc) {
-            h.parked[h.view.parent].view.layout_dirty = true
+            embedded_svg_changed(mut h)
         }
     }
     let attached = connected(h.doc,n)

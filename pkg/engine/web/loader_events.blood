@@ -304,6 +304,8 @@ priv fn on_done(mut h: Host, move p: Pending, move bytes: Vec<u8>) {
                 // A missing Content-Type needs the same sniffing as a document.
                 let mime = if kind.is_empty() { sniff(bytes) } else { essence(kind) }
                 h.images[ix].page = shape_of(mime) is .Some(shape) && !(shape is .Image)
+                // As in Chrome an SVG file is a picture here only if the server calls it one. Otherwise it gets a frame.
+                if h.images[ix].page && essence(kind) != "image/svg+xml" && sniff(bytes) is "image/svg+xml" | "text/xml" { image_arrived(mut h, ix, .None, ""); return }
             }
             // Whatever the status: many servers send a placeholder with their 404, and browsers show it.
             image_arrived(mut h, ix, .Some(move bytes), kind)

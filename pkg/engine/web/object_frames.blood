@@ -81,6 +81,17 @@ priv fn framed_svg_size(h: Host, n: base.NodeId, d: u32) -> Option<layout.Replac
     .Some(size)
 }
 
+/// The SVG file that is the current document may have another natural size now. The `<object>` or `<embed>` around it
+/// follows, and what watches that hears of it though no script of its own page has run.
+priv fn embedded_svg_changed(mut h: Host) {
+    if h.view.retired || h.doc.content_type != "image/svg+xml" || object_owner(h).is_none() { return }
+    let child = h.at
+    h.enter(h.view.parent)
+    h.view.layout_dirty = true
+    if h.view.scripts.realm != NO_SLOT { h.request_frame(0.0) }
+    h.enter(child)
+}
+
 /// `again` as in `show_image`.
 priv fn add_object(mut h: Host, n: base.NodeId, again: bool = false) {
     if !h.o.visuals && !h.o.scripts || h.view.frames.contains(n.ix) { return }
