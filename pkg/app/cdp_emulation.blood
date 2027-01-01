@@ -17,7 +17,7 @@ priv fn emulation_command(mut c: Cdp, mut p: web.Page, session: u32, method: str
             set_desktop(mut c, mut p, screen)
             let turn = j_at(v, "screenOrientation")
             let phone = j_bool(v, "mobile", false)
-            if phone != p.host.tools.mobile { p.host.tools.mobile = phone; p.host.view.phone = .None; p.host.view.phone_dirty = true; p.host.o.width = 0.0 }
+            if phone != p.host.tools.mobile { zoom_page(mut p, 0.0); p.host.tools.mobile = phone; p.host.view.phone = .None; p.host.view.phone_dirty = true; p.host.o.width = 0.0 }
             let old = p.host.tools.orientation_angle
             p.host.tools.orientation = match j_str(turn, "type") {
                 "portraitPrimary" => "portrait-primary", "portraitSecondary" => "portrait-secondary"
@@ -31,6 +31,7 @@ priv fn emulation_command(mut c: Cdp, mut p: web.Page, session: u32, method: str
             resize(mut c, mut p, if w == 0.0 { c.config.width.to_f32() } else { w.to_f32() }, if h == 0.0 { c.config.height.to_f32() } else { h.to_f32() }, if k <= 0.0 { 1.0 } else { k.to_f32() })
         }
         "Emulation.clearDeviceMetricsOverride" => {
+            zoom_page(mut p, 0.0)
             if c.override_screen { let screen = c.actual_screen.clone(); set_desktop(mut c, mut p, screen) }
             c.override_screen = false
             c.override_size = false
@@ -104,8 +105,13 @@ priv fn emulation_command(mut c: Cdp, mut p: web.Page, session: u32, method: str
             p.host.tools.emulate_focus(c.window, session, j_bool(v,"enabled",false))
             tell_visibility(mut p, was)
         }
-        "Emulation.setScrollbarsHidden" | "Emulation.resetPageScaleFactor" => {}
-        "Emulation.setPageScaleFactor" => if j_num(v, "pageScaleFactor", 1.0) != 1.0 { fail cdp_fail("Page scale factors other than 1 aren't supported") }
+        "Emulation.setScrollbarsHidden" => {}
+        "Emulation.resetPageScaleFactor" => zoom_page(mut p, 0.0)
+        "Emulation.setPageScaleFactor" => {
+            let scale = j_at(v, "pageScaleFactor").as_f64() ?? fail cdp_params("Invalid parameters: pageScaleFactor must be a number")
+            // No page goes below 0.1, and 0 isn't a scale here. What is less asks for the least there is.
+            zoom_page(mut p, std.f32.max(scale.to_f32(), 0.01))
+        }
         "Emulation.setCPUThrottlingRate" => {
             let rate = j_num(v, "rate", 1.0)
             if !(rate >= 1.0) { fail cdp_params("CPU throttling rate must be at least 1") }
@@ -161,6 +167,20 @@ priv fn emulation_command(mut c: Cdp, mut p: web.Page, session: u32, method: str
         _ => fail unknown(method)
     }
     .Some("{}")
+}
+
+/// Zoom the page as a pinch does: it isn't laid out again, less of it shows. 0 is the scale it starts at.
+priv fn zoom_page(mut p: web.Page, scale: f32) needs { jsjit.RunGenerated } {
+    if scale == 0.0 && p.host.view.page_scale == 0.0 { return }
+    // How far a phone zooms out depends on how wide the page is.
+    if p.host.tools.mobile { p.host.ensure_layout() }
+    let was = p.host.shown_size().1
+    p.host.view.page_scale = scale
+    if p.host.shown_size().1 == was { return }
+    if p.open_heap(p.top) is .Some(h) {
+        web.user_zoomed(mut p.runtimes[h.ix])
+        p.close_heap(h)
+    }
 }
 
 /// Give the page another viewport. Frames follow when they're laid out.
