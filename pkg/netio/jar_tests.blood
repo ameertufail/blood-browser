@@ -122,3 +122,127 @@ test "shared cookie age follows the current value across stale tabs and recreati
     let batch = merge_cookie_changes(move fresh,local.take_changes(),323)
     assert batch[0].created == 321 && !batch[0].changed_value
 }
+
+/// The reasons for `line`, "" when nothing was said, and whether its cookie was described.
+priv fn why_refused(mut jar: Jar, url: str, line: str, rel: SiteRel = .Same, nav: bool = true) -> str fails { std.Malformed } {
+    let u = std.url.parse(url)?
+    let .Some(r) = jar.try_line(u, line, .Http, rel, nav, 100, url) else { return "" }
+    assert r.line == line
+    "${std.text.join(r.reasons, ",")}${if r.cookie.is_some() { " +cookie" } else { "" }}"
+}
+
+test "a refused Set-Cookie line has Chrome's reasons" {
+    // As Edge 159 reports them for the same lines.
+    let long = "x".repeat(4097)
+    let both: Vec<(str, str)> = [
+        ("ok=1", ""), ("=", "NoCookieContent"), ("; Secure", "NoCookieContent"), ("=v", ""), ("alone", ""),
+        ("none=1; SameSite=None", "SameSiteNoneInsecure +cookie"), ("lax=1; SameSite=Lax", ""), ("odd=1; SameSite=wat", ""),
+        ("dom=1; Domain=other.test", "InvalidDomain"), ("tld=1; Domain=test", "InvalidDomain"), ("dot=1; Domain=.", "InvalidDomain"),
+        ("trail=1; Domain=a.test.", "InvalidDomain"), ("sub=1; Domain=x.www.a.test", "InvalidDomain"), ("par=1; Domain=a.test", ""),
+        ("del=1; Max-Age=0; Domain=other.test", "InvalidDomain"),
+        ("__Host-a=1", "InvalidPrefix"), ("__Host-b=1; Secure", "InvalidPrefix"), ("__host-low=1", "InvalidPrefix"),
+        ("__Host-c=1; Secure; Path=/; Domain=www.a.test", "InvalidPrefix"), ("__Secure-a=1", "InvalidPrefix"),
+        ("__Host-d=1; Domain=other.test", "InvalidDomain,InvalidPrefix"),
+        ("__Http-a=1; Secure", "InvalidPrefix"), ("__Host-Http-a=1; Secure; Path=/", "InvalidPrefix"),
+        ("=__Host-x=1", "InvalidPrefix"), ("=__Secure-x", "InvalidPrefix"),
+        ("part=1; Partitioned", ""), ("part3=1; Partitioned; SameSite=None", ""),
+        ("tab=a\tb", "DisallowedCharacter"), ("ctl=1; Path=/a\tb", "DisallowedCharacter"), ("ctl=1; Domain=a\tb", "DisallowedCharacter"),
+        ("big=$long", "NameValuePairExceedsMaxSize"), ("big=$long$long$long$long", "NameValuePairExceedsMaxSize")
+    ]
+    for url in ["https://www.a.test/x", "http://www.a.test/x"] {
+        for pair in both {
+            let jar = Jar.new()
+            let got = why_refused(mut jar, url, pair.0)?
+            if got != pair.1 { let _ = dbg("$url ${pair.0}: $got") }
+            assert got == pair.1
+            assert pair.1 == "" || jar.all(100).is_empty()
+        }
+    }
+    let jar = Jar.new()
+    assert why_refused(mut jar, "https://www.a.test/", "part=1; Partitioned")? == "" && jar.all(100).is_empty()
+    // Chrome takes these three, this jar doesn't: a folder with ";" or over 1024 bytes, and a line over 16 KiB.
+    let deep = "d".repeat(1100)
+    for url in ["https://www.a.test/a;b/c", "https://www.a.test/$deep/c"] {
+        assert why_refused(mut jar, url, "folder=1")? == "UnknownError +cookie" && jar.all(100).is_empty()
+    }
+    assert why_refused(mut jar, "https://www.a.test/", "attr=1; Foo=$long$long$long$long")? == "UnknownError" && jar.all(100).is_empty()
+    // Plain HTTP can't set what is for secure connections only. This machine's own hosts count as secure.
+    let secure: Vec<(str, str)> = [
+        ("sec=1; Secure", "SecureOnly +cookie"), ("nonesec=1; SameSite=None; Secure", "SecureOnly +cookie"),
+        ("gone=1; Max-Age=0; Secure", "SecureOnly +cookie"), ("__Host-ok=1; Secure; Path=/", "InvalidPrefix"),
+        ("__Secure-k=1; Secure", "InvalidPrefix"), ("part2=1; Partitioned; Secure; SameSite=None", "")
+    ]
+    for pair in secure {
+        assert why_refused(mut jar, "http://www.a.test/", pair.0)? == pair.1
+        assert jar.all(100).is_empty()
+        let own = Jar.new()
+        assert why_refused(mut own, "https://www.a.test/", pair.0)? == ""
+        assert why_refused(mut own, "http://localhost/", pair.0)? == ""
+    }
+}
+
+test "a cookie refused for its site or for a secure one says so, with every reason" {
+    let jar = Jar.new()
+    let cross: Vec<(str, str)> = [
+        ("plain=1", "SchemefulSameSiteUnspecifiedTreatedAsLax +cookie"), ("odd=1; SameSite=wat", "SchemefulSameSiteUnspecifiedTreatedAsLax +cookie"),
+        ("lax=1; SameSite=Lax", "SchemefulSameSiteLax +cookie"), ("strict=1; SameSite=Strict", "SchemefulSameSiteStrict +cookie"),
+        ("none=1; SameSite=None", "SameSiteNoneInsecure +cookie"), ("laxsec=1; SameSite=Lax; Secure", "SecureOnly,SchemefulSameSiteLax +cookie"),
+        ("__Host-z=1; SameSite=Lax", "InvalidPrefix"), ("dom=1; Domain=zz.test; SameSite=Lax", "InvalidDomain")
+    ]
+    for pair in cross { assert why_refused(mut jar, "http://www.two.org/", pair.0, .Cross, false)? == pair.1 }
+    assert jar.all(100).is_empty()
+    // A navigation may set them, and so may a request within the site.
+    assert why_refused(mut jar, "http://www.two.org/", "strict=1; SameSite=Strict", .Cross, true)? == ""
+    assert why_refused(mut jar, "http://www.two.org/", "lax=1; SameSite=Lax", .SameSite, false)? == ""
+
+    assert why_refused(mut jar, "https://www.a.test/", "osec=1; Secure; Path=/")? == ""
+    let over: Vec<(str, str)> = [
+        ("osec=2; Path=/", "OverwriteSecure +cookie"), ("osec=2; Path=/q", "OverwriteSecure +cookie"),
+        ("osec=2; Secure; Path=/", "SecureOnly,OverwriteSecure +cookie"), ("osec=2; SameSite=None; Path=/", "SameSiteNoneInsecure,OverwriteSecure +cookie")
+    ]
+    for pair in over { assert why_refused(mut jar, "http://www.a.test/", pair.0)? == pair.1 }
+    assert jar.header(std.url.parse("https://www.a.test/")?, .Same, false, 100) == "osec=1"
+}
+
+/// What the head of an answer tells about refused cookies.
+priv fn cookie_head(status: u16, inspect: bool, dest: Dest, rel: SiteRel) -> Head
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process }
+    fails { std.Malformed, std.sys.IoError } {
+    let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
+    defer events.release()
+    let sink = events.sink()
+    defer sink.release()
+    let boot: std.sync.Channel<Boot> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.close_drain(move boot, { move b => b.release() })
+    let io = io_open(Config {}, sink, boot)?
+    defer io.close()
+    let url = "http://www.a.test/in"
+    let j = io.job_place(Job { req: Request { url: url.clone(), inspect, dest }, url: std.url.parse(url)?, method: "GET", rel, phase: .Waiting, sent: [Header { name: "cookie", value: "in=1" }] })
+    if status == 304 { io.jobs[j.to_u64()].keep.push(CacheKeep { meta: Metadata { url: url.clone(), reason: "OK", headers: [], vary: [], until: 200, disk: false } }) }
+    let headers: Vec<Header> = [Header { name: "set-cookie", value: "sid=1; Secure" }, Header { name: "set-cookie", value: "ok=1; SameSite=Lax" }, Header { name: "cache-control", value: if status == 302 { "max-age=60" } else { "no-store" } }]
+    if status == 302 { headers.push(Header { name: "location", value: "/out" }) }
+    let _ = io.job_head(j, status, "", headers, "http/1.1")
+    let .Ok(.Head { head, .. }) = move events.try_recv() else { assert false; return Head { url: "", status: 0, status_text: "", redirected: false, headers: [], protocol: "" } }
+    head
+}
+
+priv fn refused_lines(h: Head) -> Vec<str> {
+    let out: Vec<str> = []
+    if h.wire is .Some(w) { for r in w.refused { out.push("${std.text.join(r.reasons, ",")}: ${r.line}") } }
+    out
+}
+
+test "an inspected answer carries its refused cookies, on a redirect and a revalidation too" {
+    provide { std.sys.Host } {
+        for status in [200u16, 302u16, 304u16] {
+            let head = cookie_head(status, true, .Document, .Same)?
+            assert refused_lines(head) == ["SecureOnly: sid=1; Secure"]
+            assert head.wire is .Some(w) && w.revalidated == (status == 304) && w.received.any({ h => h.value == "sid=1; Secure" })
+                && w.sent.any({ h => h.value == "in=1" })
+            assert head.hop.is_empty() == (status != 302)
+        }
+        let cross = cookie_head(200, true, .Image, .Cross)?
+        assert refused_lines(cross) == ["SecureOnly,SchemefulSameSiteUnspecifiedTreatedAsLax: sid=1; Secure", "SchemefulSameSiteLax: ok=1; SameSite=Lax"]
+        assert cookie_head(200, false, .Document, .Same)?.wire.is_none()
+    }
+}
