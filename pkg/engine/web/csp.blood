@@ -201,6 +201,9 @@ pub fn csp_directive_for(dest: net.Dest) -> str {
     }
 }
 
+/// The directive for picture `ix`: who asked for it decides.
+priv fn picture_directive(h: Host, ix: u32) -> str { if h.images[ix].plugin.is_empty() { "img-src" } else { "object-src" } }
+
 /// The enforced policies' sources for `name`, for judging redirect targets without paths.
 /// Nonces, integrity hashes and `'strict-dynamic'` already authorize the request whatever its URL.
 pub fn csp_redirect_policy(h: Host, name: str, node: base.NodeId) -> Option<net.CspRedirectPolicy> {

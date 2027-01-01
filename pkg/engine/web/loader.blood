@@ -155,7 +155,8 @@ pub fn Host.request(mut h: Host, move req: net.Request, move what: Load, frame_b
                 h.enter(child)
             }
         } else if !h.view.csp.is_empty() {
-            let name = csp_directive_for(req.dest)
+            // Its preload, if any, went out under `img-src`: it's taken over only if that says the same.
+            let name = if what is .Image(ix) { picture_directive(h, ix) } else { csp_directive_for(req.dest) }
             if !name.is_empty() {
                 let node = base.NO_NODE
                 if what is .Script(ix) {

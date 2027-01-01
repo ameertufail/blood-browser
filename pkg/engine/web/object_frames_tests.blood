@@ -113,6 +113,103 @@ test "objects: an SVG file keeps its document and gives the element its size" {
     }
 }
 
+test "objects: a picture's address with a document behind it gets a frame, also when the server names no type" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<script>var L=[]</script><object id=o onload='L.push(1)' onerror='L.push(2)'></object>")?
+    defer p.close()
+    p.host.io.tap.mode = .Hold
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='30'/>"
+    let count = 0u32
+    for c in [("html", "", "<title>Page</title>"), ("svg", "", svg), ("xml", "text/xml", svg)] {
+        let url = "https://events.test/${c.0}.png"
+        let _ = p.evaluate("o.data='$url'")?
+        object_answer(mut p, url, url, c.1, c.2)
+        // The picture's request is over. This one is the frame's.
+        object_answer(mut p, url, url, c.1, c.2)
+        count += 1
+        let _ = p.wait_for_function("L.length===$count", 1000)?
+        assert p.evaluate("L[L.length-1]===1&&o.contentDocument!==null")? == "true"
+        if c.0 == "html" { assert p.evaluate("o.contentDocument.title")? == "\"Page\"" }
+    }
+    // Chrome shows an SVG file as a picture here: no document, no scripts.
+    let _ = p.evaluate("o.data='https://events.test/shown.png'")?
+    object_answer(mut p, "https://events.test/shown.png", "https://events.test/shown.png", "image/svg+xml", svg)
+    let _ = p.wait_for_function("L.length===4", 1000)?
+    assert p.evaluate("[L[3],o.contentDocument===null,o.getSVGDocument()===null,o.getBoundingClientRect().width].join()")? == "\"1,true,true,40\""
+    }
+}
+
+test "objects: the element follows an SVG file whose size changes" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<script>var L=[],W=[];function size(n){let r=n.getBoundingClientRect();return r.width+'x'+r.height}</script><div style='width:600px'><object id=o onload='L.push(1)'></object></div>")?
+    defer p.close()
+    p.host.io.tap.mode = .Hold
+    let _ = p.evaluate("o.data='https://events.test/a.svg'")?
+    object_answer(mut p, "https://events.test/a.svg", "https://events.test/a.svg", "image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='30'/>")
+    let _ = p.wait_for_function("L.length===1", 1000)?
+    assert p.evaluate("var d=o.contentDocument,r=d.documentElement;size(o)")? == "\"40x30\""
+    assert p.evaluate("r.setAttribute('width','80');size(o)")? == "\"80x30\""
+    assert p.evaluate("r.setAttribute('viewBox','0 0 10 20');r.removeAttribute('width');size(o)")? == "\"15x30\""
+    assert p.evaluate("r.removeAttribute('height');size(o)")? == "\"600x1200\""
+    assert p.evaluate("var s=d.createElementNS('http://www.w3.org/2000/svg','svg');s.setAttribute('width','70');s.setAttribute('height','60');d.replaceChild(s,r);size(o)")? == "\"70x60\""
+    // An observer hears of it without anyone asking for the size.
+    let _ = p.evaluate("new ResizeObserver(e=>W.push(e[0].contentRect.width)).observe(o)")?
+    let _ = p.wait_for_function("W.length===1", 1000)?
+    let _ = p.evaluate("s.setAttribute('width','33')")?
+    let _ = p.wait_for_function("W.length===2", 1000)?
+    assert p.evaluate("W.join()")? == "\"70,33\""
+    }
+}
+
+/// For each request that a page with `policy` and `body` makes for `https://good.test/a.png`, whether it may be sent on to
+/// another file there, and to another host.
+priv fn object_redirects(policy: str, body: str) -> str fails { std.Malformed, std.sys.IoError } {
+    let h = Host.offline()?
+    defer h.close()
+    h.o.scripts = true
+    h.o.visuals = true
+    h.io.tap.mode = .Hold
+    h.set_content("<!doctype html><meta http-equiv=Content-Security-Policy content=\"$policy\">$body", "https://events.test/")
+    let good = std.url.parse("https://good.test/b.png")?
+    let bad = std.url.parse("https://bad.test/b.png")?
+    let out = ""
+    for r in h.io.tap.held {
+        if r.1.url != "https://good.test/a.png" { continue }
+        if r.1.csp_redirect is .Some(rule) { out.push("${rule.allows(good)} ${rule.allows(bad)};") } else { out.push("any;") }
+    }
+    out
+}
+
+test "objects: object-src alone judges the redirects of a picture, whatever was preloaded" {
+    let object = "<object data='https://good.test/a.png'></object>"
+    let ahead = "<link rel=preload as=image href='https://good.test/a.png'>"
+    assert object_redirects("object-src https://good.test", "$ahead$object")? == "any;true false;"
+    assert object_redirects("img-src 'none'; object-src https://good.test", object)? == "true false;"
+    // Both have the same rule here, so one request does.
+    assert object_redirects("default-src https://good.test", "$ahead$object")? == "true false;"
+}
+
+/// What a page with `policy` hears when its object's picture is sent on to a place that the network refuses.
+priv fn object_violation(policy: str) -> str needs { jsjit.RunGenerated } fails { std.sys.IoError, ScriptError, LoadError } {
+    let p = input_page("<meta http-equiv=content-security-policy content=\"$policy\"><script>var L=[];addEventListener('securitypolicyviolation',e=>L.push(e.effectiveDirective+' '+e.blockedURI))</script><object id=o onload='L.push(1)' onerror='L.push(2)'></object>")?
+    defer p.close()
+    p.host.io.tap.mode = .Hold
+    let _ = p.evaluate("o.data='https://good.test/a.png'")?
+    let id = object_held(p.host, "https://good.test/a.png")
+    assert id.raw != 0 && p.host.io.withhold(id)
+    p.host.on_event(.Failed { id, kind: .Blocked, message: "Redirect blocked by Content Security Policy", blocked_url: "https://bad.test/a.png" })
+    let _ = p.wait_for_function("L.length===2", 1000)?
+    p.evaluate("L.sort().join()")?
+}
+
+test "objects: a picture's blocked redirect is a violation of object-src" {
+    provide { jsjit.RunGenerated.Off } {
+    for images in ["*", "'none'"] {
+        assert object_violation("img-src $images; object-src https://good.test")? == "\"2,object-src https://bad.test/a.png\""
+    }
+    }
+}
+
 test "objects: final response policy and unsupported content dispatch error" {
     provide { jsjit.RunGenerated.Off } {
     let p = input_page("<meta http-equiv=content-security-policy content=\"object-src https://events.test\"><script>var L=[]</script><object id=o onload='L.push(1)' onerror='L.push(2)'></object>")?
