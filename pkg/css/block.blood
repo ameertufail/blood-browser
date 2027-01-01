@@ -87,6 +87,19 @@ priv fn document_declarations(text: str, mode: dom.Quirks, reader: bool) -> Bloc
     }
     b
 }
+/// Put the longhands of `Document.exact_style` right after the declarations whose numbers were rounded.
+priv fn add_exact(mut b: Block, text: str, reader: bool) {
+    let exact = document_declarations(text, .No, reader)
+    let list = std.mem.take(mut exact.declarations)
+    for x in move list {
+        let at = b.declarations.len()
+        while at > 0 && !covers(b.declarations[at - 1].id, x.id) { at -= 1 }
+        if at == 0 { continue }
+        let one = move x
+        one.important = b.declarations[at - 1].important
+        let _ = try b.declarations.insert(at, move one)
+    }
+}
 priv fn rgb_byte(v: str, mut at: u64) -> Option<u8> {
     let n: u64 = 0
     let first = at

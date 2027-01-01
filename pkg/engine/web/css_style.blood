@@ -17,6 +17,8 @@ pub struct CSSStyleDeclaration {
     /// The declarations, and the text of the attribute or rule they were read from.
     pub decls: css.Decls = css.Decls {}
     pub text: str = ""
+    /// `Document.exact_style` at that time.
+    pub exact: str = ""
     /// `RuleNode.version` they were read at.
     pub seen: u64 = 0
 }
@@ -72,32 +74,46 @@ priv fn fresh(mut h: Host, ix: u32) {
                 let text = h.doc.nodes[n.ix].cssom_style.clone()
                 if text != old {
                     h.slots.css_style_declaration.at[ix].decls = css.Decls.parse(text)
+                    h.slots.css_style_declaration.at[ix].exact = ""
                     h.slots.css_style_declaration.at[ix].text = move text
                 }
                 return
             }
             let same = if h.doc.attr(n, base.atom.STYLE) is .Some(t) { t == old } else { old.is_empty() }
-            if same { return }
+            let digits: view str = h.slots.css_style_declaration.at[ix].exact
+            if same && h.doc.exact_style(n) == digits { return }
             let text = match h.doc.attr(n, base.atom.STYLE) { .Some(t) => base.own(t), .None => "" }
-            h.slots.css_style_declaration.at[ix].decls = css.Decls.parse(text)
+            let exact = base.own(h.doc.exact_style(n))
+            h.slots.css_style_declaration.at[ix].decls = css.inline_decls(h.doc, n)
+            h.slots.css_style_declaration.at[ix].exact = move exact
             h.slots.css_style_declaration.at[ix].text = move text
         }
         .Rule(r) => rule_decls(mut h, ix, r)
         _ => {}
     }
 }
+/// Make `decls` the `style` attribute of `n`. Its text has six digits of each number, styles get them all.
+priv fn write_inline_style(mut rt: js.Runtime, n: base.NodeId, decls: css.Decls) {
+    let text = decls.serialize()
+    rt.host.doc.set_exact_style(n, text, decls.exact())
+    hook_change_attribute(mut rt, n, base.atom.STYLE, .Some(text))
+}
 /// Write the declarations back to where they came from.
 priv fn store(mut rt: js.Runtime, ix: u32) {
     let text = rt.host.slots.css_style_declaration.at[ix].decls.serialize()
     match rt.host.slots.css_style_declaration.at[ix].of {
         .Inline(n) => {
+            let exact = rt.host.slots.css_style_declaration.at[ix].decls.exact()
+            let applied = if exact.is_empty() { text.clone() } else { rt.host.slots.css_style_declaration.at[ix].decls.serialize(true) }
             rt.host.slots.css_style_declaration.at[ix].text = text.clone()
+            rt.host.slots.css_style_declaration.at[ix].exact = exact.clone()
+            rt.host.doc.set_exact_style(n, text, move exact)
             // Scripts may set styles one by one whatever the policy.
             let rules = std.mem.take(mut rt.host.view.csp)
-            hook_change_attribute(mut rt, n, base.atom.STYLE, .Some(text.clone()))
+            hook_change_attribute(mut rt, n, base.atom.STYLE, .Some(text))
             rt.host.view.csp = move rules
             if !rt.host.doc.unstyled.is_empty() { let _ = rt.host.doc.unstyled.remove(n.ix) }
-            rt.host.doc.nodes[n.ix].cssom_style = move text
+            rt.host.doc.nodes[n.ix].cssom_style = move applied
         }
         .Rule(r) => rule_store(mut rt.host, ix, r)
         _ => {}

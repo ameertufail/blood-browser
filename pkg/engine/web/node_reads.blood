@@ -844,10 +844,10 @@ pub fn dom_commit_dirty_width(mut rt: js.Runtime, list_v: js.Value, n: u32, base
     for i in 0..n.to_u64() {
         let nid = rt.host.slots.node_list.at[ix].f.items[i]
         let w = base_w.to_i64() + i.to_i64() + last_arg.to_i64()
-        let old = match rt.host.doc.attr(nid, base.atom.STYLE) { .Some(t) => base.own(t), .None => "" }
-        let decls = css.Decls.parse(old)
+        let decls = css.inline_decls(rt.host.doc, nid)
         let _ = decls.set("width", "${w}px", false)
         let text = decls.serialize()
+        rt.host.doc.set_exact_style(nid, text, decls.exact())
         rt.host.doc.set_attr(nid, base.atom.STYLE, text)
         rt.host.attr_changed(nid, base.atom.STYLE)
         if !rt.host.doc.unstyled.is_empty() { let _ = rt.host.doc.unstyled.remove(nid.ix) }
