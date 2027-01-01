@@ -31,6 +31,76 @@ test "nested writes leave each insertion point before the remaining input" {
     assert serialize(doc, doc.root, false).contains("1<script>a</script>2<script>b</script>34!5")
 }
 
+/// The text of the body after the script in `page` has written `writes`. A script in those writes `inner`.
+priv fn written_text(page: str, writes: Vec<str>, inner: str) -> str {
+    let doc = dom.Document.new()
+    let p = Parser.new(Options { scripting: true })
+    p.feed_text(mut doc, page)
+    p.finish()
+    assert p.run(mut doc) is .Script(_)
+    for text in writes {
+        if p.write(mut doc, text) is .Script(_) {
+            assert p.write(mut doc, inner) is .NeedInput
+            assert p.run(mut doc) is .NeedInput
+        }
+    }
+    assert p.run(mut doc) is .Done
+    doc.text_content(doc.find(doc.root, base.atom.BODY))
+}
+
+test "a written CR and a later LF are one line break only when nothing is between them" {
+    let page = "<body>a<script></script>"
+    assert written_text(page, ["\r", "\nb"], "") == "a\nb"
+    assert written_text(page, ["\r\nb\r", "c"], "") == "a\nb\nc"
+    assert written_text(page, ["\r", "", "\n", "\nb"], "") == "a\n\nb"
+    // A nested script's text is between them, or its CR comes first, or its LF.
+    let nested = "<script></script>"
+    assert written_text(page, [nested.clone(), "\nb"], "\r") == "a\nb"
+    assert written_text(page, ["${nested}b", "\nc"], "\r") == "a\nb\nc"
+    assert written_text(page, ["\r", "${nested}b"], "\n") == "a\n\nb"
+    // What the nested script writes goes before the rest of the outer text, which ends in a CR.
+    assert written_text(page, ["${nested}b\r", "\nc"], "\nin") == "a\ninb\nc"
+    assert written_text(page, ["${nested}b\r", "\nc"], "in") == "ainb\nc"
+}
+
+test "a CR that one script wrote doesn't take the LF of the next one" {
+    for between in ["two", ""] {
+        let doc = dom.Document.new()
+        let p = Parser.new(Options { scripting: true })
+        p.feed_text(mut doc, "<body>one<script></script>$between<script></script>")
+        p.finish()
+        assert p.run(mut doc) is .Script(_)
+        assert p.write(mut doc, "\r") is .NeedInput
+        assert p.run(mut doc) is .Script(_)
+        assert p.write(mut doc, "\nthree") is .NeedInput
+        assert p.run(mut doc) is .Done
+        assert doc.text_content(doc.find(doc.root, base.atom.BODY)) == "one\n$between\nthree"
+    }
+}
+
+test "CR and LF in separate writes to an opened document, also around a waiting script" {
+    let doc = dom.Document.new()
+    let p = Parser.new(Options { scripting: true })
+    assert p.write(mut doc, "<body>a\r") is .NeedInput
+    assert p.write(mut doc, "\nb\r") is .NeedInput
+    assert p.write(mut doc, "<script></script>") is .Script(_)
+    assert p.write(mut doc, "\nc\r") is .NeedInput
+    assert p.run(mut doc) is .NeedInput
+    assert p.write(mut doc, "\nd") is .NeedInput
+    // The inner script waits, so the CR and the LF are both stored.
+    assert p.write(mut doc, "<script></script>") is .Script(_)
+    assert p.write(mut doc, "<script></script>e\r") is .Script(_)
+    p.suspend_script()
+    assert p.write(mut doc, "\nf\r") is .NeedInput
+    p.resume_script()
+    assert p.write(mut doc, "\ng") is .NeedInput
+    assert p.run(mut doc) is .NeedInput
+    assert p.write(mut doc, "\nh") is .NeedInput
+    p.finish()
+    assert p.run(mut doc) is .Done
+    assert doc.text_content(doc.find(doc.root, base.atom.BODY)) == "a\nb\n\nc\nd\nge\nf\nh"
+}
+
 test "all chunk boundaries including split UTF-8, references, markup and CRLF" {
     let text = "<meta charset=utf-8><!--he--><p tiTle='&notin;'>a\r\né🥝&amp;<svg><![CDATA[𐀀]]></svg><script><!--<script></script>--></script>"
     let full = parse(text, Options {})

@@ -17,8 +17,8 @@
 namespace html
 
 /// Text waiting to be tokenized. The network's is at the bottom; each nested `document.write` puts
-/// its own on top.
-priv struct Segment { text: str = "", at: u64 = 0 }
+/// its own on top. `cr`: it was written and ended in a CR.
+priv struct Segment { text: str = "", at: u64 = 0, cr: bool = false }
 
 pub struct Parser {
     priv o: Options
@@ -31,6 +31,7 @@ pub struct Parser {
     priv blocked: bool = false
     priv ended: bool = false
     priv done: bool = false
+    /// The last character that was parsed is a CR at the end of a write.
     priv written_cr: bool = false
     priv source: Source
     // The tokenizer.
@@ -188,6 +189,7 @@ priv fn pump(mut p: Parser, mut doc: dom.Document) -> Step {
         }
         let text = std.mem.take(mut p.segments[n - 1].text)
         p.at = p.segments[n - 1].at
+        let from = p.at
         if p.names.is_empty() && text.len() >= 256 { ensure_name_cache(mut p) }
         tokenize(mut p, mut doc, text)
         if p.source.wanted.is_some() {
@@ -200,6 +202,7 @@ priv fn pump(mut p: Parser, mut doc: dom.Document) -> Step {
             p.pause = false
         }
         if p.stop.is_some() && p.stop != doc.root { place_script(mut p, mut doc, text, n == 1) }
+        if p.at > from { p.written_cr = p.at >= text.len() && p.segments[n - 1].cr }
         if p.at >= text.len() && n > 1 { p.segments.truncate(n - 1) } else {
             p.segments[n - 1].text = move text
             p.segments[n - 1].at = p.at
@@ -288,9 +291,20 @@ pub fn Parser.write(mut p: Parser, mut doc: dom.Document, text: str) -> Step {
     let level = if p.marks.len() > 0 { p.marks[p.marks.len() - 1] } else { 0 }
     if level == p.segments.len() { p.segments.push(Segment {}) }
     if level == 0 { p.source.set_text() }
-    push_newlines(mut p.segments[level].text, text, mut p.written_cr)
+    push_written(mut p, level, text)
     if p.blocked { return .NeedInput }
     pump(mut p, mut doc)
+}
+
+/// Add text to the segment at `level`. A LF is the rest of a CR LF only when the CR comes right before it: at the end
+/// of the first unread text from `level` up, or as the last character parsed when there is none.
+priv fn push_written(mut p: Parser, level: u64, text: str) {
+    let last = level
+    while last < p.segments.len() && p.segments[last].at >= p.segments[last].text.len() { last += 1 }
+    let cr = if last < p.segments.len() { p.segments[last].cr } else { p.written_cr }
+    push_newlines(mut p.segments[level].text, text, mut cr)
+    if p.segments[level].at < p.segments[level].text.len() { last = level }
+    if last < p.segments.len() { p.segments[last].cr = cr } else { p.written_cr = cr }
 }
 
 /// The script of the last `Script` step can't run yet. See the top of this file.
