@@ -221,8 +221,8 @@ needs wrap_animation
 needs wrap_animation_effect
 needs wrap_animation_timeline
 needs wrap_audio_buffer
-needs wrap_audio_buffer_source_node
-needs wrap_audio_destination_node
+needs wrap_audio_node
+needs wrap_audio_param
 needs wrap_blob
 needs wrap_broadcast_channel
 needs wrap_byte_length_queuing_strategy
