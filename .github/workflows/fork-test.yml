@@ -1,0 +1,66 @@
+name: Fork test
+on:
+  push:
+    branches: ['test-r5*']
+permissions:
+  contents: read
+concurrency:
+  group: fork-r5-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  OWN: "pkg/engine/web/worker_tests.blood"
+  SRC: ""
+  BASE: ""
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    name: ${{ matrix.kind }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [m1, m2, m3]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: packaging/ci/provision-compiler-memory.sh
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld fonts-liberation binutils >/dev/null
+          ./install.sh toolchain
+      - name: Run
+        shell: bash
+        env:
+          KIND: ${{ matrix.kind }}
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH" BLOOD_TEST_VM=1
+          # Keep the compiler's memory in its own group, so that swapping cannot starve the runner itself.
+          g=/sys/fs/cgroup/blood; sudo mkdir -p $g
+          if echo 13G | sudo tee $g/memory.max >/dev/null && echo $$ | sudo tee $g/cgroup.procs >/dev/null; then echo "memory group: $(cat $g/memory.max)"; else echo "::warning::no memory group"; fi
+          note() { printf '::%s::%s\n' "$1" "$(cut -c1-300 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}')"; }
+          bad() { grep -iE -B1 -A3 '^refused|fail cases|^fail|rejected|^error|^ *-->|assert|timed? ?out' r.txt | head -40 | note error; tail -2 r.txt | note error; }
+          set +e
+          export BLOOD_NO_VERDICT_CACHE=1
+          nproc; free -m | head -2
+          T="web.classic worker heap overflow remains bounded"
+          V="branch:9e2b970123bae48e6904da3885d533fe0b7d626a base:11fa9ef580cbbaf89b50aec3b4915760031a925c main:e5d303832e2529061290590840272902aee25817"
+          # Each machine goes through the versions in another order.
+          case $KIND in m2) V=$(echo $V | awk '{print $2,$3,$1}');; m3) V=$(echo $V | awk '{print $3,$1,$2}');; esac
+          for v in $V; do git worktree add -q --detach "$HOME/v-${v%%:*}" "${v##*:}"; done
+          one() { # version label command...
+            local v=$1 l=$2; shift 2; cd "$HOME/v-$v"; local a=$(date +%s%N); timeout 20m "$@" > "$HOME/o.txt" 2>&1; local c=$?; local ms=$(( ($(date +%s%N)-a)/1000000 ))
+            echo "RESULT $KIND $l $v exit=$c ms=$ms $(grep -E 'picked=' "$HOME/o.txt" | tail -1) $(grep -qF "$T" "$HOME/o.txt" && [ $c != 0 ] && echo OVERFLOW-NAMED)" | tee -a "$HOME/all.txt"
+            [ $c = 0 ] || tail -25 "$HOME/o.txt" | cut -c1-400; }
+          for v in $V; do one ${v%%:*} file-first blood test pkg/engine/web/worker_tests.blood --timeout 60; done
+          for n in 1 2 3 4; do [ $SECONDS -lt 2000 ] || break; for v in $V; do one ${v%%:*} file blood test pkg/engine/web/worker_tests.blood --timeout 60; done; done
+          for n in 1 2 3; do [ $SECONDS -lt 2300 ] || break; for v in $V; do one ${v%%:*} alone blood test "$T" --timeout 60; done; done
+          # A full shard keeps every core busy. Do the same here.
+          for k in $(seq $(( $(nproc) * 2 ))); do ( while :; do :; done ) & done
+          for n in 1 2 3 4; do [ $SECONDS -lt 2900 ] || break; for v in $V; do one ${v%%:*} loaded blood test "$T" --timeout 60; done; done
+          kill $(jobs -p)
+          grep -c . "$HOME/all.txt" | note notice; sort -k3,4 "$HOME/all.txt" | cut -c1-120 | note notice
+          exit 0
