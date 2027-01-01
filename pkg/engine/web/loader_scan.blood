@@ -113,6 +113,12 @@ pub fn Host.attr_changed(mut h: Host, n: base.NodeId, name: base.Atom) {
     if name == base.atom.CHECKED { checked_attribute(mut h.doc, n) }
     if name == base.atom.TYPE { number_type_changed(mut h, n) }
     if name == base.atom.WIDTH || name == base.atom.HEIGHT { canvas_resized(mut h, n) }
+    // A framed SVG contributes its root dimensions to its embedding box.
+    if name == base.atom.WIDTH || name == base.atom.HEIGHT || name == base.atom.VIEW_BOX {
+        if h.doc.content_type == "image/svg+xml" && object_owner(h).is_some() && n == root_element(h.doc) {
+            h.parked[h.view.parent].view.layout_dirty = true
+        }
+    }
     let attached = connected(h.doc,n)
     let tag = h.doc.nodes[n.ix].name
     if tag == base.atom.META && attached {
@@ -128,7 +134,6 @@ pub fn Host.attr_changed(mut h: Host, n: base.NodeId, name: base.Atom) {
     }
     if !attached { return }
     if h.doc.at(n).ns is .Svg { timing_attribute(mut h, n, name) }
-    if (name == base.atom.WIDTH || name == base.atom.HEIGHT || name == base.atom.VIEW_BOX) && h.doc.at(n).parent == h.doc.root { embedded_svg_changed(mut h) }
     if name == base.atom.HREF && tag == base.atom.BASE && h.doc.at(n).ns is .Html && h.doc.root_of(n) == h.doc.root {
         if h.view.base_node.is_none() { take_base(mut h, n) } else { find_base(mut h) }
         return

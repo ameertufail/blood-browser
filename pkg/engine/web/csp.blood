@@ -201,9 +201,6 @@ pub fn csp_directive_for(dest: net.Dest) -> str {
     }
 }
 
-/// The directive for picture `ix`: who asked for it decides.
-priv fn picture_directive(h: Host, ix: u32) -> str { if h.images[ix].plugin.is_empty() { "img-src" } else { "object-src" } }
-
 /// The enforced policies' sources for `name`, for judging redirect targets without paths.
 /// Nonces, integrity hashes and `'strict-dynamic'` already authorize the request whatever its URL.
 pub fn csp_redirect_policy(h: Host, name: str, node: base.NodeId) -> Option<net.CspRedirectPolicy> {
@@ -414,8 +411,10 @@ priv fn csp_request(mut h: Host, req: net.Request, what: Load) -> bool {
     // Asked for early: whoever needs it says what is wrong with it.
     if what is .Preload(_) { return csp_url(mut h, name, req.url, base.NO_NODE, false, true) }
     if req.dest is .Script | .Style { return true }
-    // `object-src` counts for these, and `add_object` has looked at it.
-    if what is .Image(ix) && !h.images[ix].plugin.is_empty() { return true }
+    // add_object already reported any violation on the element.
+    if what is .Image(ix) && !h.images[ix].plugin.is_empty() {
+        return csp_url(mut h, "object-src", req.url, base.NO_NODE, true, true)
+    }
     let ok = csp_url(mut h, name, req.url, base.NO_NODE, false, false)
     if !ok && req.dest is .Fetch { csp_say(mut h, "error", "Fetch API cannot load ${req.url}. Refused to connect because it violates the document's Content Security Policy.", req.url) }
     ok

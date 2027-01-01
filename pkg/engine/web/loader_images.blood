@@ -291,8 +291,7 @@ priv fn readable_picture(mut h: Host, url: str, priority: net.Priority, credenti
     want_picture(mut h, url, priority, .Cors, credentials, reader, "$url $who $reader", rule, set)
 }
 
-/// `set`: its address comes from a `srcset` or a `<picture>`. `plugin`: see `ImageSlot`, and the key says it all.
-/// Neither of them is asked for over HTTPS instead.
+/// `set`: its address comes from a `srcset` or a `<picture>`.
 priv fn want_picture(mut h: Host, url: str, priority: net.Priority, mode: net.Mode = .NoCors, credentials: net.Credentials = .Include, reader: str = "", key: str = "", rule: str = "", set: bool = false, plugin: str = "") -> u32 {
     let suffix = if plugin.is_empty() { picture_suffix(h, url, set) } else { "" }
     let raw = if key.is_empty() { url } else { key }
@@ -310,12 +309,13 @@ priv fn want_picture(mut h: Host, url: str, priority: net.Priority, mode: net.Mo
     }
     let ix = h.images.len().to_u32()
     let target = if set || !plugin.is_empty() { base.own(url) } else { upgrade_mixed(h, url) }
-    h.images.push(ImageSlot { url: base.own(url), upgraded: if target == url { "" } else { target.clone() }, plugin: base.own(plugin),
+    h.images.push(ImageSlot { plugin: base.own(plugin), url: base.own(url), upgraded: if target == url { "" } else { target.clone() },
         key: if suffix.is_empty() { base.own(key) } else { base.own(name) }, reader: base.own(reader), state: .Loading, w: 0.0, h: 0.0, ratio: 0.0, svg: false, users: [h.at] })
     h.image_ix.insert(base.own(name), ix)
     h.view.pending += 1
     let referrer = h.doc.url.clone()
-    let _ = h.request(net.Request { url: move target, dest: .Image, priority, mode, credentials, referrer: move referrer, referer_policy: base.own(rule) }, .Image(ix))
+    let policy: Option<net.CspRedirectPolicy> = if plugin.is_empty() { .None } else { object_redirect_policy(h) }
+    let _ = h.request(net.Request { object_policy: move policy, url: move target, dest: .Image, priority, mode, credentials, referrer: move referrer, referer_policy: base.own(rule) }, .Image(ix))
     ix
 }
 
