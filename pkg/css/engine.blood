@@ -467,7 +467,7 @@ priv fn rebuild_index(mut e:Engine, kept:[u32]) {
     e.cyclic.clear()
     let reorder = false
     let added = false
-    let layers = layer_ranks(e.sheets,e.author_start)
+    let layers = layer_ranks(e.sheets,e.author_start,e.media,mut queries,mut features)
     let reg_ranks: Map<str,u32> = Map.new()
     let vars = !e.reader || reader_vars(e)
     for i in 0..e.sheets.len() {
