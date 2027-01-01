@@ -215,3 +215,27 @@ test "the parser stops at watched start tags, but not in a template or in writte
     assert p.run(mut doc) is .Done
     assert serialize(doc, doc.root, false).contains("<x-a>t</x-a><table></table><x-a k=\"2\"><b></b></x-a><script>s</script><x-a></x-a>")
 }
+
+test "a formatting element is made again from its tag after a change between writes or network chunks" {
+    for written in [true, false] {
+        let doc = dom.Document.new()
+        let p = Parser.new(Options { scripting: true, charset: "utf-8" })
+        if written {
+            p.feed(mut doc, "<script></script>")
+            assert p.run(mut doc) is .Script(_)
+            assert p.write(mut doc, "<p><b class=old>1") is .NeedInput
+        } else {
+            p.feed(mut doc, "<p><b class=old>1")
+            assert p.run(mut doc) is .NeedInput
+        }
+        let b = doc.find(doc.root, base.atom.B)
+        doc.set_attr(b, base.atom.CLASS, "new")
+        if written { assert p.write(mut doc, "<p>2") is .NeedInput } else {
+            p.feed(mut doc, "<p>2")
+            assert p.run(mut doc) is .NeedInput
+        }
+        p.finish()
+        while !(p.run(mut doc) is .Done) {}
+        assert serialize(doc, doc.root, false).contains("<p><b class=\"new\">1</b></p><p><b class=\"old\">2</b></p>")
+    }
+}
