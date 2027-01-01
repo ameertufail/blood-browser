@@ -51,7 +51,7 @@ priv fn object_key(h: Host, n: base.NodeId, url: str) -> str {
 priv fn object_picture(mut h: Host, n: base.NodeId, url: str, priority: net.Priority, rule: str) -> u32 {
     let key = object_key(h, n, url)
     let tag = if h.doc.is_element(n, base.atom.OBJECT) { "object" } else { "embed" }
-    want_picture(mut h, url, priority, .NoCors, .Include, "", key, rule, tag)
+    want_picture(mut h, url, priority, .NoCors, .Include, "", key, rule, false, tag)
 }
 
 /// The address of `<object>` `n` looked like a picture's, but the server sent a page: that needs a frame.
