@@ -228,7 +228,7 @@ priv fn charge_syntax(mut rt: Runtime, bytes: u64) {
     rt.charge(0)
 }
 
-/// `bytes` of a script's syntax are gone.
+/// `bytes` of a script's syntax, or of shapes and their tables, are gone.
 priv fn release_syntax(mut rt: Runtime, bytes: u64) {
     rt.metadata_bytes -= std.num.min(rt.metadata_bytes, bytes)
     rt.live_bytes -= std.num.min(rt.live_bytes, bytes)
@@ -445,10 +445,13 @@ priv fn reach(mut heap: [u64], mut marks: Vec<u32>, cell: u32) {
 }
 
 /// Trace what is on the stack of `marks` with no more of the runtime than that and the heap, which is most of the time
-/// a collection takes. Returns the first cell that needs more, which is off the stack then, or 0 when all is done.
+/// a collection takes. Returns the first cell that needs more, which is off the stack then, or 0 when all is done. The
+/// first object of each shape needs more: its shape isn't marked.
 @inline(never)
 @overflow(wrap)
-priv fn trace_cells(mut heap: [u64], mut marks: Vec<u32>) -> u32 {
+priv fn trace_cells(mut heap: [u64], mut marks: Vec<u32>, shapes: [Shape]) -> u32 {
+    // The last one seen marked. Neighbours often have the same.
+    let seen: u32 = 0
     loop {
         let n = marks.len()
         if n == 0 { return 0 }
@@ -459,6 +462,11 @@ priv fn trace_cells(mut heap: [u64], mut marks: Vec<u32>) -> u32 {
         let from = at + 1
         let to = at + (h >> 48).to_u32()
         if kind >= CLASS_OBJECT {
+            let shape = h.to_u32()
+            if shape != seen {
+                if !shapes[shape].marked { return at }
+                seen = shape
+            }
             if kind == CLASS_HOST || kind == CLASS_HOST_EXOTIC || kind == CLASS_HOST_ALL || kind == CLASS_GLOBAL || kind == CLASS_WEAK_REF || kind == CLASS_WEAK_MAP { return at }
             // Elements and the slots beside the cell.
             let w = heap[from]
@@ -483,8 +491,7 @@ priv fn trace_cells(mut heap: [u64], mut marks: Vec<u32>) -> u32 {
     0
 }
 
-/// mark_roots has already traced every shape and property table.
-/// Only the per-instance links and slots remain here.
+/// A shape is traced with the first object that has it.
 priv fn drain_marks(mut rt: Runtime, mut w: Waiting) {
     let waiting = !w.entries.is_empty()
     let plain = !waiting && rt.private_slots.is_empty()
@@ -492,7 +499,7 @@ priv fn drain_marks(mut rt: Runtime, mut w: Waiting) {
         let at: u32 = 0
         if plain {
             let end = rt.heap.len()
-            at = trace_cells(mut rt.heap.items.slice_mut(0, end), mut rt.marks)
+            at = trace_cells(mut rt.heap.items.slice_mut(0, end), mut rt.marks, rt.shapes)
             if at == 0 { break }
         } else {
             let n = rt.marks.len() - 1
@@ -501,8 +508,9 @@ priv fn drain_marks(mut rt: Runtime, mut w: Waiting) {
         }
         if waiting { wake(mut rt, mut w, at) }
         let h = rt.heap[at]
-        if !rt.private_slots.is_empty() && (h >> 32).to_u8() >= CLASS_OBJECT {
-            if rt.private_slots.lookup(at) is .Some(record) { rt.mark(record) }
+        if (h >> 32).to_u8() >= CLASS_OBJECT {
+            if !rt.shapes[h.to_u32()].marked { mark_shape(mut rt, h.to_u32()) }
+            if !rt.private_slots.is_empty() && rt.private_slots.lookup(at) is .Some(record) { rt.mark(record) }
         }
         match (h >> 32).to_u8() {
             KIND_LIST => mark_words(mut rt, at + 1, at + 1 + h.to_u32())
@@ -622,7 +630,7 @@ priv fn mark_ephemerons(mut rt: Runtime, mut w: Waiting) {
             continue
         }
         // Nodes keep each other's wrappers alive in ways only the page knows.
-        if !web.mark_trees(mut rt, mut trees) { break }
+        if !web.mark_trees(mut rt, mut trees) && !keep_shapes(mut rt) { break }
     }
     web.drop_wrappers(mut rt)
     for k in 0..rt.weak.len() {
@@ -873,7 +881,7 @@ priv fn collection(mut rt: Runtime, partial: bool) needs { jsjit.RunGenerated } 
     rt.weak.clear()
     for i in 0..rt.shapes.len() { rt.shapes[i].marked = false }
     for i in 0..rt.tables.len() { rt.tables[i].marked = false }
-    mark_roots(mut rt)
+    mark_roots(mut rt, partial)
     let waiting = Waiting {}
     drain_marks(mut rt, mut waiting)
     if partial { mark_older(mut rt); drain_marks(mut rt, mut waiting) }
@@ -881,6 +889,7 @@ priv fn collection(mut rt: Runtime, partial: bool) needs { jsjit.RunGenerated } 
     // Count reclaimed code against growth, not as a smaller starting heap.
     let previous = rt.live_bytes
     let debt = rt.debt
+    if !partial { release_shapes(mut rt) }
     if much {
         release_evaluated(mut rt)
         rt.shed_at = rt.metadata_bytes + SYNTAX_KEPT
@@ -890,10 +899,10 @@ priv fn collection(mut rt: Runtime, partial: bool) needs { jsjit.RunGenerated } 
         let c = rt.atoms[i]
         if c != 0 && rt.heap[c] & HF_MARK == 0 { rt.atoms[i] = DEAD_ATOM }
     }
-    forget_dead_constructors(mut rt)
+    forget_dead_facts(mut rt)
     sweep(mut rt, partial)
     rt.gc_count += 1
-    // I_JSON_* shape caches refer to append-only rt.shapes (permanently marked in mark_roots) and are epoch-guarded.
+    // I_JSON_* shape caches refer to shapes of Object.prototype and Array.prototype, which stay, and are epoch-guarded.
     rt.debt = 0
     rt.gc_due = false
     rt.sifted_from = if partial { rt.entry.handed } else { 0 }
@@ -941,7 +950,7 @@ priv fn release_spare_capacity(mut rt: Runtime) -> bool {
     released
 }
 
-priv fn mark_roots(mut rt: Runtime) {
+priv fn mark_roots(mut rt: Runtime, partial: bool) {
     js.wasm.trace(mut rt)
     for i in 0..rt.kept.len() { rt.mark(Value { bits: rt.kept.items_view()[i] }) }
     for i in 0..rt.intrinsics.len() { rt.mark(rt.intrinsics[i]) }
@@ -972,8 +981,9 @@ priv fn mark_roots(mut rt: Runtime) {
     rt.mark(rt.ret)
     rt.mark(rt.exc)
     rt.mark(rt.new_target)
-    // Shapes in inline caches and in the table of root shapes stay: caches are not told of deaths.
-    for i in 1..rt.shapes.len() { mark_shape(mut rt, i.to_u32()) }
+    // A native that waits may hold the number of any shape. In a full collection objects mark theirs, and
+    // `keep_shapes` the others that stay.
+    if partial { for i in 1..rt.shapes.len() { mark_shape(mut rt, i.to_u32()) } }
 }
 
 /// Unmark the cells from `at` on, up to the first that isn't marked.

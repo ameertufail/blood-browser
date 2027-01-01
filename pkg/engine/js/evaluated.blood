@@ -34,7 +34,10 @@ priv const SPARE_PASSED: u64 = 5
 priv const SPARE_RECENT: u64 = 10
 /// Not empty when a client knows scripts by the numbers of their units.
 priv const SPARE_KNOWN: u64 = 11
-priv const SPARE_LISTS: u64 = 12
+/// Numbers of shapes and of property tables that `release_shapes` freed.
+priv const SPARE_SHAPES: u64 = 12
+priv const SPARE_TABLES: u64 = 13
+priv const SPARE_LISTS: u64 = 14
 
 /// The compiler learns the size of a function last. It doesn't try a shorter range than this.
 priv const SPARE_LEAST: u32 = 64

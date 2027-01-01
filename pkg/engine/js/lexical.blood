@@ -134,10 +134,9 @@ priv fn scope_shape(mut rt: Runtime, unit: u32, sid: u32) -> u32 {
     if props.is_empty() { return root }
     let t = PropTable { props: Vec.with_capacity(props.len()), index: [], live: 0, marked: false }
     for p in props { push_prop(mut t, p) }
-    rt.tables.push(move t)
-    charge_metadata(mut rt, props.len() * 24 + 80)
+    let table = add_table(mut rt, move t)
     let s = rt.shapes[root]
-    add_shape(mut rt, Shape { table: rt.tables.len().to_u32() - 1, count: props.len().to_u32(), marked: false, ..s })
+    add_shape(mut rt, Shape { table, count: props.len().to_u32(), marked: false, ..s })
 }
 
 /// How `DECLARE` makes a binding: see its attributes there.

@@ -17,8 +17,9 @@
 /// while `rt.epoch` is the one in the entry, as in inline caches; with
 /// LOOK_VALUE a number that always holds for this shape.
 ///
-/// But for one kind, entries need no care from the collector. Shapes and
-/// what their tables name live as long as the runtime. A dictionary's shape is flagged as
+/// A collection takes out the entries about shapes that it frees, as their
+/// numbers are used again (`forget_dead_facts`). The keys that a shape has live as
+/// long as it does. A dictionary's shape is flagged as
 /// inline caches flag it, and gets a new number once a fact stops being
 /// true. If the key of an absent property dies and its cell becomes another
 /// atom, that one isn't in the shape either: it is younger. A constructor
@@ -101,12 +102,23 @@ priv fn look_put(mut rt: Runtime, shape: u32, key: u32, what: u32, next: u64) {
     rt.heap[at + 2] = next
 }
 
-/// During a collection, after marking.
-priv fn forget_dead_constructors(mut rt: Runtime) {
+/// During a collection, after marking and `release_shapes`.
+priv fn forget_dead_facts(mut rt: Runtime) {
     if rt.lookup == 0 { return }
     for i in 0u32..LOOK_ENTRIES {
-        let name = rt.heap[rt.lookup + i * 4]
-        if name.to_u32() & 0xF000_0000 == LOOK_INSTANCE && rt.heap[(name >> 32).to_u32()] & HF_MARK == 0 { rt.heap[rt.lookup + i * 4] = 0 }
+        let at = rt.lookup + i * 4
+        let name = rt.heap[at]
+        if name == 0 { continue }
+        let kind = name.to_u32() & 0xF000_0000
+        let shape = name.to_u32() & 0x0FFF_FFFF
+        let named = kind == LOOK_NAME || kind == LOOK_SET_NAME
+        // A unit, or what stands for strings, is no shape.
+        let dead = !named && shape.to_u64() < rt.shapes.len() && is_freed(rt, shape)
+        if named || kind == LOOK_ADD {
+            let next = rt.heap[at + 2]
+            dead = dead || is_freed(rt, next.to_u32()) || is_freed(rt, (next >> 32).to_u32())
+        }
+        if dead || kind == LOOK_INSTANCE && rt.heap[(name >> 32).to_u32()] & HF_MARK == 0 { rt.heap[at] = 0 }
     }
 }
 
