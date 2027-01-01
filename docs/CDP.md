@@ -219,8 +219,9 @@ Rules that keep it whole: a command's function answers `Some(json)`, or `None` w
   replies, workers, navigation and other policy options are outside this mode. A
   paused page refuses `window.open`: popup windows share the scheduler, and this
   avoids freezing unrelated windows without an independent clock.
+- **Page scale**: `Emulation.setPageScaleFactor` is Chrome's pinch zoom. The visual viewport shrinks (`visualViewport`, `Page.getLayoutMetrics`), and viewport screenshots and screencasts show that part enlarged. The page isn't laid out again: `innerWidth`, media queries, `getBoundingClientRect`, `DOM.getBoxModel` and input coordinates stay as they were. To test reflow at 400 %, set a viewport a quarter as wide. The scale is kept within 1 to 4, or within what `<meta name=viewport>` allows with mobile emulation. `Emulation.resetPageScaleFactor`, `Emulation.clearDeviceMetricsOverride`, a navigation and a switch to or from mobile emulation end it. The visual viewport always starts at the layout viewport's top left corner; Chrome also moves it, for example to scroll an element into view.
 - **Screenshots** in WebP are lossless; a `quality` below 100 only coarsens colours.
-- **Refused with an error**: vision deficiencies, automatic dark mode, sensors, idle state, page scales other than 1, pausing in the debugger.
+- **Refused with an error**: vision deficiencies, automatic dark mode, sensors, idle state, pausing in the debugger.
 - **Missing**: targets for cross-site frames (they stay in the page's target), prerendering, DevTools windows, installed web apps, WebMCP, WebRTC, WebTransport.
 - `Browser.getVersion` says `Chrome/151` because both libraries read a version there. The `User-Agent` stays the engine's own.
 
