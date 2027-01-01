@@ -52,13 +52,34 @@ priv fn remember(mut rt: js.Runtime, n: base.NodeId, kind: str, move before: Sna
         && h.done[last - 1].after.of_type == before.of_type && h.done[last - 1].after.text == before.text && h.done[last - 1].after.from == before.from && h.done[last - 1].after.to == before.to {
         h.done[last - 1].after = after
     } else { h.done.push(EditStep { node: n, kind: base.own(kind), before, after }) }
+    trim_edits(mut h)
+    rt.host.events.edits = h
+}
+
+/// Remember a change of a composition, which is one step from the text at its `start` however often it changes.
+priv fn remember_composition(mut rt: js.Runtime, n: base.NodeId, start: str, move before: Snap) {
+    let after = snap(mut rt, n)
+    let changed = after.text != before.text
+    let back = after.text == start
+    let h = std.mem.replace(mut rt.host.events.edits, EditHistory {})
+    if changed { h.undone.clear() }
+    let last = h.done.len()
+    if last > 0 && h.done[last - 1].node == n && h.done[last - 1].kind == "insertCompositionText" && h.done[last - 1].after.of_type == before.of_type
+        && h.done[last - 1].before.text == start && h.done[last - 1].after.text == before.text {
+        // Back at the start there is nothing to undo.
+        if back { let _ = try h.done.pop() } else { h.done[last - 1].after = after }
+    } else if changed { h.done.push(EditStep { node: n, kind: "insertCompositionText", before, after }) }
+    trim_edits(mut h)
+    rt.host.events.edits = h
+}
+
+priv fn trim_edits(mut h: EditHistory) {
     let size: u64 = 0
     for s in h.done { size += s.before.text.len() + s.after.text.len() }
     while h.done.len() > 1 && (h.done.len() > MAX_EDITS || size > MAX_EDIT_BYTES) {
         let old = h.done.remove(0) catch { NotFound {} => break }
         size -= old.before.text.len() + old.after.text.len()
     }
-    rt.host.events.edits = h
 }
 
 /// Take back the last edit, or make it again.
@@ -78,6 +99,7 @@ priv fn travel_edit(mut rt: js.Runtime, back: bool) -> bool needs { jsjit.RunGen
     // A listener of `beforeinput` can change it too.
     if other_type(rt.host.doc, step) { rt.host.events.edits = h; return false }
     let to = if back { step.before.clone() } else { step.after.clone() }
+    let _ = take_composition(mut rt)
     if is_field(rt.host.doc, n) {
         if html_tag(rt.host.doc, n) == "textarea" { HTMLTextAreaElement_set_value(mut rt, n, to.text) }
         else { set_typed(mut rt, n, to.text) catch { js.Throw { .. } => {} } }

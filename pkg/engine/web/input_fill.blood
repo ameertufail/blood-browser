@@ -55,6 +55,8 @@ priv fn input_fill(mut rt: js.Runtime, n: base.NodeId, text: str) -> bool needs 
     input_focus(mut rt, n)
     // A listener may have given the focus to something else, which the text isn't for.
     if input_focused(rt.host) != n { return false }
+    finish_composition(mut rt)
+    if input_focused(rt.host) != n { return false }
     select_all(mut rt, n)
     user_text(mut rt, text)
     true
