@@ -24,7 +24,7 @@ priv fn retry_wait_ms(tries: u64) -> u64 {
 /// Renders in this process. Every try gets the job's whole time limit, as in a worker.
 /// Unlike a worker, it can't be killed at the deadline: with `strict`, a late result is
 /// discarded even if encoding finished successfully.
-priv fn render_tries(b: Batch, move job: Job, strict: bool) -> Output needs { std.sys.Host, std.tasks.Tasks, jsjit.Native } {
+priv fn render_tries(b: Batch, move job: Job, strict: bool) -> Output needs { jsjit.RunGenerated, std.sys.Host, std.tasks.Tasks, jsjit.Native } {
     let tries: u64 = 0
     loop {
         let deadline = std.perf.now_ns() + job.timeout_ms * 1_000_000

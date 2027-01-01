@@ -103,10 +103,17 @@ test "--urls-file adds to the URLs on the command line" {
         assert b.urls == plain.urls && b.job.encode() == plain.job.encode() && b.json == plain.json
         let script = parse_batch(.Evaluate, ["eval", "a.test", "1+1", "--urls-file", path.clone()])?
         assert script.urls == b.urls && script.job.source == "1+1"
-        // Several addresses need {n} in the output path and can't share a cookie jar.
+        // Several addresses need {n} in the output path.
         let one_output: Option<Batch> = try parse_batch(.Text, ["text", "--urls-file", path.clone(), "-o", "page.txt"])
-        let jar: Option<Batch> = try parse_batch(.Text, ["text", "--urls-file", path.clone(), "--cookie-jar", "jar.json"])
-        assert one_output.is_none() && jar.is_none()
+        // --cookie-jar with multiple URLs now runs sequentially (concurrency 1), sharing one jar.
+        let parallel: Option<Batch> = try parse_batch(.Text, ["text", "--urls-file", path.clone(), "-j2", "--cookie-jar", "jar.json"])
+        let same: Option<Batch> = try parse_batch(.Text, ["text", "--urls-file", path.clone(), "-j1", "--cookie-jar", "out2", "-o", "out{n}"])
+        let alias: Option<Batch> = try parse_batch(.Text, ["text", "--urls-file", path.clone(), "-j1", "--cookie-jar", "./out2", "-o", "out{n}"])
+        assert parallel.is_none() && same.is_none() && alias.is_none()
+        let jar: Option<Batch> = try parse_batch(.Text, ["text", "--urls-file", path.clone(), "-j1", "--cookie-jar", "jar.json"])
+        assert one_output.is_none() && jar.is_some()
+        let j = jar ?? fail bad("jar should parse")
+        assert j.jar == "jar.json"
         std.sys.Fs.write(path, b"only.test\n")?
         let one = parse_batch(.Text, ["text", "--urls-file", path.clone()])?
         assert one.urls == ["https://only.test"] && one.job.url == "https://only.test" && !one.json
@@ -139,6 +146,67 @@ test "CLI publishes whole files in both modes and propagates save errors" {
         b.fail_http = true
         assert emit_batch(b, 2, Output { status: 503 })? == 4
         assert std.sys.Fs.list(tmp.path())?.len() == 1
+    }
+}
+
+test "CLI output goes through links and devices and leaves them in place" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("browser-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let target = tmp.join("target")?
+        let link = tmp.join("link")?
+        std.sys.Fs.write(target, b"something longer")?
+        // Relative to the link's own directory.
+        std.sys.Fs.symlink("target", link)?
+        for sync in ["--no-js", "--sync"] {
+            assert emit(batch(.Screenshot, cli.matches(page_spec(), ["localhost", sync.clone(), "-o", link.clone()])?)?, 1, Output { body: b"new" })? == 0
+            assert std.sys.Fs.lstat(link)?.kind is .Symlink && std.sys.Fs.read_text(target)? == "new"
+            std.sys.Fs.write(target, b"something longer")?
+        }
+        // A link may lead to nothing yet, and to a device.
+        let fresh = tmp.join("fresh")?
+        std.sys.Fs.symlink("made", fresh)?
+        let b = batch(.Screenshot, cli.matches(page_spec(), ["localhost", "-o", fresh.clone()])?)?
+        assert emit(b, 1, Output { body: b"one" })? == 0
+        assert std.sys.Fs.lstat(fresh)?.kind is .Symlink && std.sys.Fs.read_text(tmp.join("made")?)? == "one"
+        let null = tmp.join("null")?
+        std.sys.Fs.symlink("/dev/null", null)?
+        b.output = null.clone()
+        assert emit(b, 1, Output { body: b"gone" })? == 0
+        assert std.sys.Fs.lstat(null)?.kind is .Symlink && std.sys.Fs.lstat("/dev/null")?.kind is .Other
+        let astray = tmp.join("astray")?
+        std.sys.Fs.symlink("no/such/file", astray)?
+        b.output = astray.clone()
+        assert (try emit(b, 1, Output { body: b"bad" })).is_err()
+        assert std.sys.Fs.lstat(astray)?.kind is .Symlink
+    }
+}
+
+test "synced link output reports a failed file type check" {
+    provide { std.sim.SimDisk() } {
+        provide { std.sys.SimFs } {
+            std.sys.Fs.symlink("file", "/link")?
+            // The third metadata operation is stat_fd after writing.
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 100000, meta_eio_at: 3 })
+            assert (try write_through("/link", b"test", true)).is_err()
+        }
+    }
+}
+
+test "synced output through a link to nothing yet survives a power loss" {
+    for seed in 0..16 {
+        provide { std.sim.SimDisk() } {
+            provide { std.sys.SimFs } {
+                std.sys.Fs.make_dir_all("/links")?
+                std.sys.Fs.make_dir_all("/out")?
+                std.sys.Fs.symlink("../out/made", "/links/link")?
+                for dir in ["/", "/links", "/out"] { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))? }
+                write_through("/links/link", b"kept", true)?
+                std.sim.Disk.crash(seed)
+                assert std.sys.Fs.read_text("/out/made")? == "kept"
+            }
+        }
     }
 }
 

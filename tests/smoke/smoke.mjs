@@ -8,10 +8,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { decode } from '../lab/png.mjs';
 import { depth } from './depth.mjs';
 import { workerCleanup } from './worker-cleanup.mjs';
+import { registers } from './registers.mjs';
 
 const bin = path.resolve(process.argv[2] ?? 'out/blood-browser');
 const PAGE = `<!doctype html><html><head><meta charset=utf-8><title>Smoke</title><link rel=stylesheet href="s/style.css"></head>
@@ -153,6 +154,10 @@ if (process.argv.includes('--js')) {
   const cut = await run('eval', '--html', long, '--script', 'p.children.length'), read = await run('text', '--html', long);
   check('js: eval warns once on stderr about a cut page even after 200 alerts', cut.code === 0 && cut.out.toString().trim() === '100000' && cut.err.split(note).length === 2, cut.out + cut.err);
   check('js: text has all of that page and no warning', read.code === 0 && read.out.toString().trim().split(/\s+/).length === 100000 && !read.err.includes('too large'), read.err);
+  const greedy = '<p>before</p><p id=p></p><script>const k=[];(async()=>{await 0;for(let i=0;i<2000;i++)k.push("x".repeat(1e5).split(""));p.textContent="after"})()</script>';
+  const memory = 'blood-browser: page 1: the page ran out of memory: some of its scripts did not finish';
+  const oom = await run('text', '--settle-ms', '20000', '--html', greedy);
+  check('js: text warns once on stderr when a page runs out of memory', oom.code === 0 && oom.out.toString().trim() === 'before' && oom.err.split(memory).length === 2, oom.out + oom.err);
   const h = (await run('text', `${base}/hung`, '--timeout-ms', '1500')).out.toString();
 check('js: a text page wraps its lines whatever policy came with it', (await run('eval', `${base}/text`, '--script', 'getComputedStyle(document.querySelector("pre")).whiteSpace+(document.documentElement.scrollWidth<=innerWidth)')).out.toString().trim() === '"pre-wraptrue"');
   check('js: the character set of a script, and one that an observer switches off', (await run('eval', `${base}/kinds`, '--script', 'r.join()')).out.toString().trim() === '"1,2,2,end"');
@@ -169,6 +174,31 @@ if (process.platform === 'win32') {
     check(`Windows: ${command} reports the Windows limitation`, r.code === 2 && r.err.includes('not available'), r.err);
   }
 } else {
+  // -o writes through what isn't a file of its own, as a shell redirect does.
+  const pipe = path.join(dir, 'pipe'), target = path.join(dir, 'target.txt'), link = path.join(dir, 'link.txt');
+  execFileSync('mkfifo', [pipe]); fs.writeFileSync(target, 'old'); fs.symlinkSync('target.txt', link);
+  const hi = ['text', '--html', '<p>hi</p>', '-o'];
+  // The tiny result fits in the pipe buffer. Open before spawning the writer;
+  // even a regression that replaces the FIFO can't strand a waiting reader.
+  const reader = fs.openSync(pipe, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  try {
+    const piped = await run(...hi, pipe, '--sync');
+    const buf = Buffer.alloc(32);
+    check('-o: a named pipe gets the output and stays', piped.code === 0 && fs.lstatSync(pipe).isFIFO() &&
+      buf.toString('utf8', 0, fs.readSync(reader, buf)).trim() === 'hi', piped.err);
+  } finally { fs.closeSync(reader); }
+  const linked = await run(...hi, link);
+  check('-o: a link stays, and its target gets the output', linked.code === 0 && fs.lstatSync(link).isSymbolicLink() && fs.readFileSync(target, 'utf8').trim() === 'hi', linked.err);
+  const old = path.join(dir, 'old.txt');
+  fs.writeFileSync(target, 'original'); fs.linkSync(target, old);
+  const regular = await run(...hi, target, '--sync');
+  check('-o: regular files are replaced, not truncated', regular.code === 0 &&
+    fs.readFileSync(old, 'utf8') === 'original' && fs.readFileSync(target, 'utf8').trim() === 'hi', regular.err);
+  // Never give a potentially regressed binary a system path to replace.
+  const device = path.join(dir, 'null');
+  fs.symlinkSync('/dev/null', device);
+  const none = await run(...hi, device, '--sync');
+  check('-o: sync skips the null device', none.code === 0 && fs.lstatSync(device).isSymbolicLink() && fs.statSync(device).isCharacterDevice(), none.err);
   const agent = await run('agent', '--no-llm', '--allow-private-networks', '--url', `${base}/start`, '--task', '/extract {"first":"li"}');
   check('agent: a command without a model', agent.code === 0 && agent.out.toString().trim() === '{"first":"first"}', agent.out + agent.err);
   fs.writeFileSync(`${dir}/saved.js`, `await page.goto(${JSON.stringify(`${base}/start`)}); return page.extract({ first: 'li' });`);
@@ -177,6 +207,7 @@ if (process.platform === 'win32') {
 }
 await workerCleanup(bin, check);
 await depth(bin, check);
+if (process.argv.includes('--js')) await registers(bin, check);
 server.close(); fs.rmSync(dir, { recursive: true });
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
