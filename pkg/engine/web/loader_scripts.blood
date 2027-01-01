@@ -79,7 +79,11 @@ pub struct Scripts {
     pub ignore_destructive_writes: bool = false
     pub current: base.NodeId = base.NO_NODE
     pub modules: Map<str, u32> = Map.new()
-    pub imports: Map<str, str> = Map.new()
+    /// Flat (scope, name, address) triples to keep View within Blood's closure type limit.
+    pub imports: Vec<str> = []
+    /// Which module asked for what, for the first 1024 of them. A later import map leaves that alone.
+    /// Alternating referrers and names keep the Page type graph within the compiler limit.
+    pub asked: Vec<str> = []
 }
 
 priv fn classic_type(t: str) -> bool {
@@ -107,6 +111,7 @@ priv fn queue_script(mut h: Host, node: base.NodeId, parser: bool) {
     let module = kind == "module"
     if kind == "importmap" {
         h.doc.nodes[node.ix].flags |= dom.F_SCRIPT_STARTED
+        if script_source(h.doc, node).is_some() { h.schedule(.ScriptFailure, node.ix, 0, false); return }
         let text = h.doc.text_content(node)
         import_map(mut h, text)
         return
@@ -198,7 +203,7 @@ priv fn blocked(h: Host) -> bool {
     false
 }
 
-priv fn run_script(mut p: Page, ix: u32) {
+priv fn run_script(mut p: Page, ix: u32) needs { jsjit.RunGenerated } {
     // document.open (including implicit open from document.write) replaces
     // Scripts. No slot or pending count survives that call, even at the same ix.
     let opens = p.host.view.scripts.opens
@@ -222,7 +227,7 @@ priv fn run_script(mut p: Page, ix: u32) {
 }
 
 /// Parser blockers and deferred scripts wait for styles; async scripts do not.
-priv fn script_tasks(mut p: Page) -> bool {
+priv fn script_tasks(mut p: Page) -> bool needs { jsjit.RunGenerated } {
     if p.host.unsettled { p.host.bound.clear() }
     if !p.host.bound.is_empty() && pump_network(mut p) { return true }
     if !p.host.o.scripts { return false }

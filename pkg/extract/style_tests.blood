@@ -7,6 +7,15 @@ test "computed visibility, block overrides and pre-line do not leak across sibli
     assert markdown(d, .Some(s), Options {}) == "Ayes\n\nB C  \nD\n\nE\n"
 }
 
+test "hidden text is counted only in the selected subtree" {
+    let d = page("<div><span>hidden</span></div><p> </p>")
+    let s = styled(mut d, "div, p {visibility:hidden}")
+    let (all, hidden) = text_with_visibility_at(d, .Some(s), Options {}, d.root)
+    assert all.is_empty() && hidden
+    let (part, blank) = text_with_visibility_at(d, .Some(s), Options {}, d.find(d.root, base.atom.P))
+    assert part.is_empty() && !blank
+}
+
 test "checkbox reflects a live change, not just its default" {
     let d = page("<ul><li><input type=checkbox checked>Go</ul>")
     let n = d.find(d.root, base.atom.INPUT)
@@ -237,4 +246,20 @@ test "whitespace and hidden cells do not add extra columns" {
     let d = page("<table><tr><td>Tea </td> <td hidden>old</td> <td> 3 </td></tr></table>")
     let s = styled(mut d, "")
     assert text(d, .Some(s), Options {}) == "Tea\t3"
+}
+
+test "flex items and floats stand apart in text, fields and link labels, padded inline blocks stay joined" {
+    let d = page("<div class=row><span>Releases</span> <span>21</span></div><p>Sale<span class=off>-20%</span></p><p><i>a</i><i>b</i></p><a href=/i class=row><span>Issues</span><span>4</span></a>")
+    let s = styled(mut d, ".row { display:flex } .off { float:right } i { display:inline-block; padding:0 4px }")
+    assert text(d, .Some(s), Options {}) == "Releases\n21\n\nSale\n-20%\n\nab\n\nIssues\n4"
+    assert select_styled(d, .Some(s), r#"{"count":".row"}"#) == r#"{"count":"Releases\n21"}"#
+    assert links(d, .Some(s), Options {})[0].text == "Issues 4"
+}
+
+test "blockified image alternatives start a separate word in link labels" {
+    for (sheet, want) in [("img{float:right}", "Sale -20%"), ("a{display:flex}", "Sale -20%"), ("", "Sale-20%"), ("img{display:none}", "Sale")] {
+        let d = page("<a href='/deal'>Sale<img alt='-20%'></a>")
+        let s = styled(mut d, sheet)
+        assert links(d, .Some(s), Options {})[0].text == want
+    }
 }

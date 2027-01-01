@@ -37,10 +37,9 @@ priv fn collect_reads(mut m:Vec<str>, k:u16) {
         kw.REQUIRED | kw.OPTIONAL => add_all(mut m,["required"])
         kw.OPEN => add_all(mut m,["open"])
         kw.INDETERMINATE => add_all(mut m,["value","type",STATE])
-        kw.IN_RANGE | kw.OUT_OF_RANGE => add_all(mut m,["type","min","max","value","readonly","disabled"])
-        kw.VALID | kw.INVALID => add_all(mut m,["type","min","max","value","readonly","disabled","required","multiple","checked","selected",STATE])
+        // Every change of `Document.form_state` is logged as a state, whatever it came from.
+        kw.IN_RANGE | kw.OUT_OF_RANGE | kw.VALID | kw.INVALID | kw.PLACEHOLDER_SHOWN => add_all(mut m,[STATE])
         kw.READ_ONLY | kw.READ_WRITE => add_all(mut m,["readonly","disabled","contenteditable"])
-        kw.PLACEHOLDER_SHOWN => add_all(mut m,["placeholder","value"])
         kw.LINK | kw.ANY_LINK => add_all(mut m,["href"])
         kw.LANG => add_all(mut m,["lang"])
         kw.DIR => add_all(mut m,["dir","type","value"])
@@ -54,7 +53,7 @@ priv fn collect_names(mut m:Escapes, c:Compound) {
     if c.id != "" { add_escape(mut m,c.id) }
     for t in c.tests {
         if t.k == kw.TARGET { m.all_ids = true }
-        if t.k is kw.EMPTY | kw.DIR | kw.HAS | kw.HAS_SLOTTED | kw.VALID | kw.INVALID | kw.FOCUS_WITHIN {
+        if t.k is kw.EMPTY | kw.DIR | kw.HAS | kw.HAS_SLOTTED | kw.FOCUS_WITHIN {
             m.child_state = true
         }
         let read:Vec<str> = []
@@ -430,7 +429,7 @@ priv fn names_of(d:dom.Document, n:base.NodeId, mut out:Set<u32>) {
     if el.id != base.NO_ATOM { out.insert(hash_lower(d.atoms.text(el.id))) }
     for cl in el.classes { out.insert(hash_lower(d.atoms.text(cl))) }
     for at in el.attrs { out.insert(hash_lower(d.atoms.text(at.name))) }
-    if el.flags & (dom.F_HOVER | dom.F_FOCUS | dom.F_ACTIVE | dom.F_POPOVER_OPEN | dom.F_MODAL | dom.F_CHECKED_DIRTY) != 0 || d.mixed.contains(n.ix) { let _ = out.insert(hash_lower(STATE)) }
+    if el.flags & (dom.F_HOVER | dom.F_FOCUS | dom.F_ACTIVE | dom.F_POPOVER_OPEN | dom.F_MODAL | dom.F_CHECKED | dom.F_CHECKED_DIRTY) != 0 || d.mixed.contains(n.ix) { let _ = out.insert(hash_lower(STATE)) }
 }
 
 /// The names of a subtree, and of its shadow trees: the focus shows through those.
@@ -772,6 +771,9 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
         plan.why |= match changes[i] { .Attr { .. } => 1, .State { .. } => 2, .Text { .. } => 4, .Children { .. } => 8 }
         let here = base.NO_NODE
         let structural = false
+        // Everything in the shadow trees around the change and in what they show, but nothing beyond their host. `n`
+        // can be much further up, where something watches: whom that concerns has a name.
+        let hosted = false
         let names:Set<u32> = Set.new()
         match changes[i] {
             .Attr { target,name,ns,old } => {
@@ -783,7 +785,7 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
             .State { target,.. } => {
                 plan.forced.insert(target.ix)
                 here = target
-                if d.at(target).shadow.is_some() { deep = true; plan.why |= W_HOST }
+                if d.at(target).shadow.is_some() { hosted = true; plan.why |= W_HOST }
                 let own:Set<u32> = Set.new()
                 names_of(d,target,mut own)
                 for name in own.items_view() { names.insert(state_on(name)) }
@@ -794,7 +796,7 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
                 here = target
                 structural = true
                 // Slots: who is in which is no business of selectors.
-                if d.at(target).shadow.is_some() || d.at(d.root_of(target)).host.is_some() { deep = true; plan.why |= W_HOST }
+                if d.at(target).shadow.is_some() || d.at(d.root_of(target)).host.is_some() { hosted = true; plan.why |= W_HOST }
                 for x in added { plan.deep.insert(x.ix); if e.explaining && d.at(x).first.is_some() { plan.why |= W_ADDED } }
             }
         }
@@ -856,8 +858,12 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
             if s.beside {
                 plan.why |= W_BESIDE
                 let up = d.at(here).parent
-                if foreign || up.is_none() || up == d.root { deep = true } else { plan.deep.insert(up.ix) }
+                if foreign { hosted = true } else if up.is_none() || up == d.root { deep = true } else { plan.deep.insert(up.ix) }
             }
+        }
+        if hosted {
+            let host = outer_host(d,here)
+            if host.is_some() { plan.deep.insert(host.ix) } else { deep = true }
         }
         if !(d.at(n).kind is .Element) {
             if deep { plan.all = true }
@@ -865,7 +871,7 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
             continue
         }
         if deep { plan.deep.insert(n.ix) }
-        if !deep && !below && changes[i] is .Attr { target,.. } && target == n {
+        if !deep && !hosted && !below && changes[i] is .Attr { target,.. } && target == n {
             if !plan.alone.contains(n) { plan.alone.push(n) }
             continue
         }
