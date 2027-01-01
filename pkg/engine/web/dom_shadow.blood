@@ -59,7 +59,7 @@ priv fn clone_shadow(mut rt: js.Runtime, from: base.NodeId, to: base.NodeId) {
     }
 }
 
-// Slots. Which nodes a slot has is worked out when asked; the number of them is remembered, to know
+// Slots. Which nodes a slot has is worked out when asked; the last ones are remembered, to know
 // when a slot has to hear that they changed.
 
 priv fn is_slot(d: dom.Document, n: base.NodeId) -> bool { d.is_element(n, base.atom.SLOT) }
@@ -116,15 +116,27 @@ priv fn signal_slot(mut rt: js.Runtime, slot: base.NodeId) {
 }
 priv fn fire_slotchange(mut rt: js.Runtime, n: base.NodeId) needs { jsjit.RunGenerated } { let _ = fire_event(mut rt, node_target(rt.host.doc, n), "slotchange", true, false, false) }
 
-/// Look at all slots under `top` again and signal those with more or fewer nodes than before.
+/// Whether `slot` had just these nodes when last looked. Their order changes only with moves and
+/// `assign`, which signal the slot themselves.
+priv fn same_nodes(h: Host, slot: base.NodeId, nodes: [base.NodeId]) -> bool {
+    if h.dom.slot_last.get_view(slot.ix) is .Some(was) {
+        if was.len() != nodes.len() { return false }
+        for n in nodes { if !was.contains(n.ix) { return false } }
+        return true
+    }
+    nodes.is_empty()
+}
+
+/// Look at all slots under `top` again and signal those with other nodes than before.
 priv fn reassign(mut rt: js.Runtime, top: base.NodeId) {
     let at = top
     while at.is_some() {
         if is_slot(rt.host.doc, at) {
-            let now = slot_nodes(rt.host, at).len().to_u32()
-            let was = rt.host.dom.slot_counts.lookup(at.ix) ?? 0
-            if now != was {
-                rt.host.dom.slot_counts.insert(at.ix, now)
+            let nodes = slot_nodes(rt.host, at)
+            if !same_nodes(rt.host, at, nodes) {
+                let now: Set<u32> = Set.new()
+                for n in nodes { let _ = now.insert(n.ix) }
+                keep_nodes(mut rt.host, at, move now)
                 signal_slot(mut rt, at)
             }
         }
@@ -141,9 +153,15 @@ priv fn holds_slot(d: dom.Document, n: base.NodeId) -> bool {
     false
 }
 
-priv fn count_slot(mut rt: js.Runtime, slot: base.NodeId, more: bool) {
-    let was = rt.host.dom.slot_counts.lookup(slot.ix) ?? 0
-    rt.host.dom.slot_counts.insert(slot.ix, if more { was + 1 } else if was > 0 { was - 1 } else { 0 })
+priv fn keep_nodes(mut h: Host, slot: base.NodeId, move nodes: Set<u32>) {
+    if nodes.len() == 0 { let _ = h.dom.slot_last.remove(slot.ix) } else { let _ = h.dom.slot_last.insert(slot.ix, move nodes) }
+}
+
+/// `n` came to `slot` or left it. The others stay as they are, so a long list fills in linear time.
+priv fn slot_changed(mut rt: js.Runtime, slot: base.NodeId, n: base.NodeId, came: bool) {
+    let nodes: Set<u32> = rt.host.dom.slot_last.remove(slot.ix) ?? Set.new()
+    if came { let _ = nodes.insert(n.ix) } else { let _ = nodes.remove(n.ix) }
+    keep_nodes(mut rt.host, slot, move nodes)
     signal_slot(mut rt, slot)
 }
 
@@ -155,7 +173,7 @@ priv fn fallback_changed(mut rt: js.Runtime, parent: base.NodeId) {
 priv fn slots_inserted(mut rt: js.Runtime, parent: base.NodeId, n: base.NodeId) {
     if rt.host.doc.nodes[parent.ix].shadow.is_some() {
         let s = slot_of(rt.host, n)
-        if s.is_some() { count_slot(mut rt, s, true) }
+        if s.is_some() { slot_changed(mut rt, s, n, true) }
     }
     fallback_changed(mut rt, parent)
     if holds_slot(rt.host.doc, n) {
@@ -164,7 +182,7 @@ priv fn slots_inserted(mut rt: js.Runtime, parent: base.NodeId, n: base.NodeId) 
     }
 }
 priv fn slots_removed(mut rt: js.Runtime, parent: base.NodeId, n: base.NodeId, slot: base.NodeId) {
-    if slot.is_some() { count_slot(mut rt, slot, false) }
+    if slot.is_some() { slot_changed(mut rt, slot, n, false) }
     fallback_changed(mut rt, parent)
     if holds_slot(rt.host.doc, n) {
         let root = rt.host.doc.root_of(parent)
@@ -217,8 +235,10 @@ pub fn HTMLSlotElement_assigned_elements(rt: js.Runtime, this: base.NodeId, opti
 }
 
 pub fn HTMLSlotElement_assign(mut rt: js.Runtime, this: base.NodeId, nodes: Vec<ElementOrText>) {
-    for n in rt.host.dom.manual.remove(this.ix) ?? [] { rt.host.dom.manual_slot.remove(n.ix) }
+    let old = rt.host.dom.manual.remove(this.ix) ?? []
+    for n in old { rt.host.dom.manual_slot.remove(n.ix) }
     let list: Vec<base.NodeId> = []
+    let robbed: Vec<base.NodeId> = []
     for i in 0..nodes.len() {
         let n = match nodes[i] { .Element(x) => x, .Text(x) => x }
         if list.contains(n) { continue }
@@ -226,11 +246,20 @@ pub fn HTMLSlotElement_assign(mut rt: js.Runtime, this: base.NodeId, nodes: Vec<
             let rest = rt.host.dom.manual.remove(other.ix) ?? []
             rest.retain { x => x != n }
             rt.host.dom.manual.insert(other.ix, move rest)
+            if !robbed.contains(other) { robbed.push(other) }
         }
         rt.host.dom.manual_slot.insert(n.ix, this)
         list.push(n)
     }
+    let changed = list != old
     rt.host.dom.manual.insert(this.ix, move list)
-    let root = rt.host.doc.root_of(this)
-    if has_flag(rt.host.doc, root, dom.F_SHADOW_ROOT) { reassign(mut rt, root) }
+    // Like Chromium, a slot hears of any change of its list, also of its order and of nodes that
+    // are not children of the host.
+    for other in robbed { assign_changed(mut rt, other) }
+    if changed { assign_changed(mut rt, this) }
+}
+priv fn assign_changed(mut rt: js.Runtime, slot: base.NodeId) {
+    if !has_flag(rt.host.doc, rt.host.doc.root_of(slot), dom.F_SHADOW_ROOT) { return }
+    signal_slot(mut rt, slot)
+    reassign(mut rt, slot)
 }

@@ -1,0 +1,75 @@
+namespace web
+
+/// A host with `light` in it and `shadow` in its shadow root. In `act`, `s` is the first slot, `r` the shadow
+/// root, `h` the host, and `a` and `b` are the first children of the host. A manual `s` starts with `a`.
+/// Each event gives the id of its slot and what that slot has then; `|` stands at the end of each `wait()`.
+priv fn verify_slots(light: str, shadow: str, mode: str, act: str, expected: str) needs { jsjit.RunGenerated } fails { std.sys.IoError } {
+    verify_page("", """
+        var out = '', log = [];
+        const wait = async () => { for (let i = 0; i < 20; i++) await 0; log.push('|') };
+        (async () => {
+            const h = doc.createElement('div');
+            h.innerHTML = '$light';
+            const r = h.attachShadow({mode: 'open', slotAssignment: '$mode'});
+            r.innerHTML = '$shadow';
+            for (const x of r.querySelectorAll('slot')) x.addEventListener('slotchange', e => {
+                if (e.target === x) log.push(x.id + ':' + x.assignedNodes().map(n => n.textContent).join('+'));
+            });
+            const [a, b] = h.children, s = r.querySelector('slot');
+            if ('$mode' === 'manual') s.assign(a);
+            await wait();
+            $act;
+            await wait();
+            out = log.join(' ');
+        })().catch(e => { out = 'error ' + e });
+        """, expected)?
+}
+
+test "slotchange: a slot hears that its nodes were replaced by as many others" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_slots("<p slot=a>A</p><p slot=b>B</p>", "<slot id=s name=a></slot>", "named", "s.name = 'b'", "s:A | s:B |")?
+    verify_slots("<p slot=a>A</p><p slot=b>B</p>", "<slot id=s name=a></slot>", "named", "s.name = 'b'; s.name = 'a'", "s:A | s:A |")?
+    verify_slots("<p slot=a>A</p><p slot=b>B</p>", "<slot id=s name=a></slot>", "named", "a.slot = 'b'; b.slot = 'a'", "s:A | s:B |")?
+    verify_slots("<p slot=a>1</p><p slot=b>2</p><p slot=b>3</p><p slot=a>4</p>", "<slot id=s name=a></slot>", "named", "s.name = 'b'", "s:1+4 | s:2+3 |")?
+    verify_slots("<p slot=a>A</p><p slot=b>B</p>", "<slot id=s name=a></slot><slot id=t name=b></slot>", "named", "r.lastChild.name = 'x'; s.name = 'b'; r.lastChild.name = 'a'", "s:A t:B | t:A s:B |")?
+    verify_slots("<p slot=a>A</p><p slot=b>B</p>", "<slot id=s name=a></slot>", "named", "h.innerHTML = '<p slot=a>N</p>'", "s:A | s:N |")?
+    }
+}
+
+test "slotchange: nothing fires when a slot keeps its nodes" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_slots("<p slot=a>A</p><p slot=b>B</p>", "<slot id=s name=a></slot>", "named", "s.name = 'a'; a.slot = 'a'", "s:A | |")?
+    verify_slots("<p slot=a>A</p><p slot=b>B</p><p slot=c>C</p>", "<slot id=s name=a></slot><slot id=t name=b></slot>", "named", "r.lastChild.name = 'c'", "s:A t:B | t:C |")?
+    verify_slots("<p slot=a>A</p><p slot=b>B</p>", "<slot id=s name=a></slot>", "manual", "s.assign(a)", "s:A | |")?
+    verify_slots("<p slot=a>A</p><p slot=b>B</p>", "<slot id=s name=a></slot>", "manual", "s.assign(a, a)", "s:A | |")?
+    verify_slots("<p slot=a>A</p><p slot=b>B</p>", "<slot id=s name=a></slot>", "manual", "s.assign(); await wait(); s.assign()", "s:A | s: | |")?
+    }
+}
+
+test "slotchange: after children came and left, a slot still knows its nodes" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_slots("<p slot=a>A</p><p slot=b>B</p>", "<slot id=s name=a></slot>", "named", "const n = a.cloneNode(true); n.textContent = 'N'; h.append(n); a.remove(); await wait(); r.append(doc.createElement('slot')); await wait(); s.name = 'b'", "s:A | s:N | | s:B |")?
+    verify_slots("<p slot=a>A</p><p slot=b>B</p>", "<slot id=s name=a></slot>", "named", "a.remove(); await wait(); h.append(a); await wait(); s.name = 'b'", "s:A | s: | s:A | s:B |")?
+    }
+}
+
+test "slotchange: assign with other nodes or another order" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_slots("<p slot=a>A</p><p slot=b>B</p>", "<slot id=s name=a></slot>", "manual", "s.assign(b)", "s:A | s:B |")?
+    verify_slots("<p slot=a>A</p><p slot=b>B</p>", "<slot id=s name=a></slot>", "manual", "s.assign(b); s.assign(a)", "s:A | s:A |")?
+    verify_slots("<p slot=a>A</p><p slot=b>B</p>", "<slot id=s name=a></slot>", "manual", "s.assign(a, b); await wait(); s.assign(b, a)", "s:A | s:A+B | s:B+A |")?
+    verify_slots("<p slot=a>A</p><p slot=b>B</p>", "<slot id=s name=a></slot>", "manual", "s.assign(a, doc.createElement('i'))", "s:A | s:A |")?
+    verify_slots("<p slot=a>A</p><p slot=b>B</p>", "<slot id=s name=a></slot>", "named", "s.assign(b)", "s:A | s:A |")?
+    }
+}
+
+test "slotchange: assign takes nodes from another slot" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_slots("<p slot=a>A</p><p slot=b>B</p>", "<slot id=s name=a></slot><slot id=t></slot>", "manual", "const t = r.lastChild; t.assign(b); await wait(); t.assign(a); s.assign(b)", "s:A | t:B | s:B t:A |")?
+    verify_slots("<p slot=a>A</p><p slot=b>B</p>", "<slot id=s name=a></slot><slot id=t></slot>", "manual", "s.assign(a, b); await wait(); r.lastChild.assign(a)", "s:A | s:A+B | s:B t:A |")?
+    verify_slots("<p slot=a>A</p><p slot=b>B</p>", "<slot id=s name=a></slot><slot id=t></slot>", "manual", "r.lastChild.assign(a); s.assign(a)", "s:A | s:A t: |")?
+    verify_slots("<p slot=a>A</p><p slot=b>B</p>", "<slot id=s name=a></slot>", "manual", "doc.createElement('slot').assign(a)", "s:A | s: |")?
+    verify_slots("<p slot=a>A</p><p slot=b>B</p>", "<slot id=s name=a></slot>", "manual", "doc.createElement('slot').assign(b)", "s:A | |")?
+    verify_slots("<p slot=a>A</p><p slot=b>B</p>", "<slot id=s name=a></slot>", "manual", "const q = doc.createElement('div').attachShadow({mode: 'open', slotAssignment: 'manual'}); q.innerHTML = '<slot></slot>'; q.firstChild.assign(a); await wait(); s.assign(a)", "s:A | s: | s:A |")?
+    }
+}
