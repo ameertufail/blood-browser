@@ -27,17 +27,31 @@ priv fn batch_step(mut p: Pool, done: u64) -> BatchStep {
 /// A page that failed in a way that may pass. Its next try is due at `at`.
 priv struct Again { page: u64, at: u64 }
 
+/// The tries a page has had after its first, and the cookies they left with `--cookie-jar`.
+priv struct Tries { count: u64 = 0, jar: Option<Vec<net.Cookie>> = .None }
+
 /// Takes failures that get another try out of the results, before they can be printed.
-priv fn keep_trying(b: Batch, mut p: Pool, mut tries: Vec<u64>, mut again: Vec<Again>, now: u64) {
+priv fn keep_trying(b: Batch, mut p: Pool, mut tries: Vec<Tries>, mut again: Vec<Again>, now: u64) {
     if b.retries == 0 { return }
     let i: u64 = 0
     while i < p.finished.len() {
         let page = p.finished[i].ticket
-        if tries[page - 1] >= b.retries || !end_may_pass(b.job, p.finished[i].end) { i += 1; continue }
+        if tries[page - 1].count >= b.retries || !end_may_pass(b.job, p.finished[i].end) { i += 1; continue }
+        if p.finished[i].end is .Answer(o) && o.session_jar is .Some(cookies) {
+            tries[page - 1].jar = .Some(cookies.clone())
+        }
         let _ = try p.finished.swap_remove(i)
-        tries[page - 1] += 1
-        again.push(Again { page, at: now + retry_wait_ms(tries[page - 1]) * 1_000_000 })
+        tries[page - 1].count += 1
+        again.push(Again { page, at: now + retry_wait_ms(tries[page - 1].count) * 1_000_000 })
     }
+}
+
+/// The job for the next try of `page`.
+priv fn page_job(b: Batch, page: u64, tries: Vec<Tries>) -> Job {
+    let job = b.job.clone()
+    job.url = b.urls[page - 1].clone()
+    carry_jar(mut job, tries[page - 1].jar)
+    move job
 }
 
 priv fn end_may_pass(job: Job, end: End) -> bool {
@@ -89,7 +103,7 @@ priv fn many(mut b: Batch, setup_us: u64) -> u8 needs { std.sys.Host, std.os.Lib
     let done: u64 = 0
     let code: u8 = 0
     let events: Vec<std.sys.PollEvent> = []
-    let tries: Vec<u64> = Vec.filled(b.urls.len(), 0)
+    let tries: Vec<Tries> = Vec.filled(b.urls.len(), Tries {})
     let again: Vec<Again> = []
     while done < b.urls.len() {
         match move wait_page(b, mut p, mut poller, mut next, done, mut events, mut tries, mut again)? {
@@ -106,7 +120,7 @@ priv fn many(mut b: Batch, setup_us: u64) -> u8 needs { std.sys.Host, std.os.Lib
 /// Only mask termination signals while we can poll for them. A blocked stdout
 /// write must still be interruptible; workers also watch for abrupt parent death.
 priv fn wait_page(b: Batch, mut p: Pool, mut poller: std.sys.Poller, mut next: u64, done: u64,
-    mut events: Vec<std.sys.PollEvent>, mut tries: Vec<u64>, mut again: Vec<Again>) -> Result<Finished, u8>
+    mut events: Vec<std.sys.PollEvent>, mut tries: Vec<Tries>, mut again: Vec<Again>) -> Result<Finished, u8>
     needs { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } fails { std.sys.IoError } {
     let signals = std.sys.Signals.open([.Term, .Int, .Hup])?
     defer { std.sys.Signals.close(move signals) ?? () }
@@ -129,8 +143,7 @@ priv fn wait_page(b: Batch, mut p: Pool, mut poller: std.sys.Poller, mut next: u
                 next += 1
                 page = next
             }
-            let job = b.job.clone()
-            job.url = b.urls[page - 1].clone()
+            let job = page_job(b, page, tries)
             let grace:u64 = if job.console { CONSOLE_GRACE } else { 0 }
             p.give(mut poller, slot, page, job.encode(), std.perf.now_ns() + job.timeout_ms * 1_000_000, grace)
         }

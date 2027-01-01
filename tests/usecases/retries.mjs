@@ -34,6 +34,22 @@ export function retries({site,add,cli,tmp}) {
     const cookies = JSON.parse(fs.readFileSync(jar,'utf8'));
     assert(cookies.some(c=>c.name==='route' && c.value==='ready'));
   });
+  // The recovery cookie replaces the seed on the next try, and the next page gets it too.
+  for (const pages of [1,2]) add(`retries/cookie-seed-${pages}`,async()=>{
+    const jar = `${tmp}/retry-seed-${pages}.json`;
+    const seen = [];
+    const url = site.route(`/retries/cookie-seed-${pages}`,(q,r)=>{
+      seen.push(q.headers.cookie);
+      const ready = q.headers.cookie === 'route=ready';
+      if (!ready) r.setHeader('Set-Cookie','route=ready; Path=/');
+      r.writeHead(ready?200:503,{'content-type':'text/html'});
+      r.end(ready?'<p>Ready</p>':'<p>Busy</p>');
+    });
+    const c = await cli(['text','-j','1','--cookie-jar',jar,'--cookie','route=old','--retries','1',...Array(pages).fill(url)]);
+    assert.equal(c.code,0,c.stderr);
+    assert.deepEqual(seen,['route=old',...Array(pages).fill('route=ready')]);
+    assert(JSON.parse(fs.readFileSync(jar,'utf8')).some(c=>c.name==='route' && c.value==='ready'));
+  });
   add('retries/batch',async()=>{
     const slow = busy('/retries/first',1), fine = busy('/retries/second',0), down = busy('/retries/third',9);
     const c = await cli(['text','-j','3','--retries','1',slow.url,fine.url,down.url]);
