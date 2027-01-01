@@ -203,3 +203,66 @@ test "objects: an answer for a document inside a swept frame is dropped" {
     assert p.evaluate("frames.length")? == "0"
     }
 }
+
+test "objects: picture redirects use the embedding policy and report its directive" {
+    provide { jsjit.RunGenerated.Off } {
+        let p = input_page("<meta http-equiv=content-security-policy content=\"object-src 'self'; img-src 'none'\"><script>var L=[];addEventListener('securitypolicyviolation',e=>L.push(e.effectiveDirective))</script><object id=o></object>")?
+        defer p.close()
+        p.host.io.tap.mode = .Hold
+        let _ = p.evaluate("o.data='https://events.test/a.png'")?
+        let id = object_held(p.host, "https://events.test/a.png")
+        assert id.raw != 0
+        let .Some(policy) = p.host.io.tap.held[0].1.object_policy else { assert false; return }
+        assert p.host.io.tap.held[0].1.csp_redirect.is_none()
+        assert policy.allows(std.url.parse("https://events.test/b.png")?)
+        assert !policy.allows(std.url.parse("https://other.test/b.png")?)
+        assert p.host.io.withhold(id)
+        p.host.on_event(.Failed { id, kind: .Blocked, message: "Object redirect blocked", blocked_url: "https://other.test/b.png" })
+        p.wait(.Delay(30), 1000)?
+        assert p.evaluate("L.join()")? == "\"object-src\""
+    }
+}
+
+test "objects: an embedded SVG root resize updates the parent box" {
+    provide { jsjit.RunGenerated.Off } {
+        let p = input_page("<script>var loaded=false</script><object id=o onload='loaded=true'></object>")?
+        defer p.close()
+        p.host.io.tap.mode = .Hold
+        let _ = p.evaluate("o.data='https://events.test/a.svg'")?
+        object_answer(mut p, "https://events.test/a.svg", "https://events.test/a.svg", "image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='30'/>")
+        let _ = p.wait_for_function("loaded", 1000)?
+        assert p.evaluate("o.offsetWidth")? == "40"
+        assert p.evaluate("o.getSVGDocument().documentElement.setAttribute('width','64');o.offsetWidth")? == "64"
+    }
+}
+
+test "objects: an image preload cannot supply a different redirect policy" {
+    provide { jsjit.RunGenerated.Off } {
+        let p = input_page("<meta http-equiv=content-security-policy content=\"object-src 'self'; img-src *\"><object id=o></object>")?
+        defer p.close()
+        p.host.o.visuals = true
+        p.host.io.tap.mode = .Hold
+        let _ = p.evaluate("let l=document.createElement('link');l.rel='preload';l.setAttribute('as','image');l.href='/a.png';document.head.append(l);o.data='/a.png'")?
+        let pictures: u32 = 0
+        let objects: u32 = 0
+        for r in p.host.io.tap.held {
+            if !r.1.url.ends_with("/a.png") { continue }
+            if r.1.object_policy.is_some() { objects += 1 } else { pictures += 1 }
+        }
+        assert pictures == 1 && objects == 1
+    }
+}
+
+test "objects: a picture address serving an untyped HTML document uses a frame" {
+    provide { jsjit.RunGenerated.Off } {
+        let p = input_page("<script>var loaded=false</script><object id=o onload='loaded=true'></object>")?
+        defer p.close()
+        p.host.io.tap.mode = .Hold
+        let _ = p.evaluate("o.data='/page.png'")?
+        for _ in 0..2 {
+            object_answer(mut p, "https://events.test/page.png", "https://events.test/page.png", "", "<title>Page</title>")
+        }
+        let _ = p.wait_for_function("loaded", 1000)?
+        assert p.evaluate("o.contentDocument.title")? == "\"Page\""
+    }
+}

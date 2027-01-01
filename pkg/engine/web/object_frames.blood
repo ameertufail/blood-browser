@@ -44,20 +44,29 @@ priv fn picture_address(h: Host, n: base.NodeId) -> Option<str> {
 priv fn object_key(h: Host, n: base.NodeId, url: str) -> str {
     let tag = if h.doc.is_element(n, base.atom.OBJECT) { "object" } else { "embed" }
     let doc = h.at
-    "$url $tag $doc"
+    // Meta policies are appended during a document's lifetime. Do not
+    // reuse an earlier redirect chain under a newly tightened policy.
+    "$url $tag $doc ${h.view.csp.len()}"
 }
 
 /// `want_picture` for `<object>` and `<embed>`.
 priv fn object_picture(mut h: Host, n: base.NodeId, url: str, priority: net.Priority, rule: str) -> u32 {
     let key = object_key(h, n, url)
     let tag = if h.doc.is_element(n, base.atom.OBJECT) { "object" } else { "embed" }
-    want_picture(mut h, url, priority, .NoCors, .Include, "", key, rule, tag)
+    want_picture(mut h, url, priority, .NoCors, .Include, "", key, rule, false, tag)
 }
 
 /// The address of `<object>` `n` looked like a picture's, but the server sent a page: that needs a frame.
 priv fn frame_instead(mut h: Host, n: base.NodeId) {
     if h.view.images.remove(n.ix) is .Some(_) { h.view.layout_dirty = true }
-    if connected(h.doc, n) { add_frame(mut h, n) }
+    if !connected(h.doc, n) { return }
+    // A new document load must use the current address and embedding policy.
+    let .Some(url) = picture_address(h, n) else { return }
+    if is_script_url(url) || !csp_url(mut h, "object-src", url, n, true, false) {
+        object_failed(mut h, n)
+        return
+    }
+    add_frame(mut h, n)
 }
 
 /// The natural size of the SVG file that `<object>` or `<embed>` `n` has in frame `d`. Other frames have none.
