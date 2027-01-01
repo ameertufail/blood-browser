@@ -23,7 +23,9 @@ pub struct HtmlState {
     pub navigation: Option<net.Request> = .None
     pub bridge: FrameBridge = FrameBridge {}
     pub past_names: Map<(u64, str), base.NodeId> = Map.new()
+    /// By form and name: the list of controls, and the one of images when no control has the name.
     pub radio_lists: Map<(u64, str), js.Root> = Map.new()
+    pub image_lists: Map<(u64, str), js.Root> = Map.new()
     pub nav_doc: u32 = 0
     pub decodes: Vec<DecodeWait> = []
     pub media_ix: base.WideIndex = base.WideIndex {}
