@@ -37,6 +37,9 @@ pub enum Reaction {
     Upgrade(u32)
     Call { which: u32 }
     Adopted { old: base.NodeId, now: base.NodeId }
+    /// The form owner and the disabled state at the change: later changes may come before the callback runs.
+    FormAssociated { form: base.NodeId }
+    FormDisabled { disabled: bool }
     Attribute { name: str, old: Option<str>, now: Option<str>, ns: Option<str> }
 }
 
@@ -65,6 +68,8 @@ pub struct CustomState {
 pub fn CustomState.pending_nodes(s: CustomState) -> Vec<base.NodeId> {
     let out = s.backup.clone()
     for k in s.reactions.keys_view() { out.push(base.NodeId { ix: k }) }
+    // The element may have left that form since.
+    for list in s.reactions.values_view() { for r in list { if r is .FormAssociated { form } { if form.is_some() { out.push(form) } } } }
     for d in s.defs { for n in d.building { if n.is_some() { out.push(n) } } }
     out
 }
@@ -266,10 +271,15 @@ priv fn enqueue(mut rt: js.Runtime, n: base.NodeId, move r: Reaction) {
     }
 }
 
+/// Whether the element is custom and has that callback.
+priv fn has_callback(s: CustomState, n: base.NodeId, which: u32) -> bool {
+    let .Some(d) = s.of_node.lookup(n.ix) else { return false }
+    !s.defs[d].callbacks[which].is_null()
+}
+
 /// Queue a lifecycle callback, if the element is custom and has it.
 priv fn enqueue_call(mut rt: js.Runtime, n: base.NodeId, which: u32) {
-    let .Some(d) = rt.host.dom.custom.of_node.lookup(n.ix) else { return }
-    if !rt.host.dom.custom.defs[d].callbacks[which].is_null() { enqueue(mut rt, n, .Call { which }) }
+    if has_callback(rt.host.dom.custom, n, which) { enqueue(mut rt, n, .Call { which }) }
 }
 
 /// Run the reactions queued since `mark`.
@@ -340,6 +350,14 @@ priv fn run_reaction(mut rt: js.Runtime, n: base.NodeId, r: Reaction) needs { js
             args.push(wrap_node(mut rt, old))
             args.push(wrap_node(mut rt, now))
         }
+        .FormAssociated { form } => {
+            which = CB_FORM_ASSOCIATED
+            args.push(wrap_or_null(mut rt, form))
+        }
+        .FormDisabled { disabled } => {
+            which = CB_FORM_DISABLED
+            args.push(js.Value.bool(disabled))
+        }
         .Attribute { name, old, now, ns } => {
             args.push(rt.str(name))
             args.push(text_or_null(mut rt, old))
@@ -348,8 +366,6 @@ priv fn run_reaction(mut rt: js.Runtime, n: base.NodeId, r: Reaction) needs { js
         }
         _ => return
     }
-    if which == CB_FORM_ASSOCIATED { args.push(wrap_or_null(mut rt, form_owner(rt.host.doc, n))) }
-    if which == CB_FORM_DISABLED { args.push(js.Value.bool(is_disabled(rt.host.doc, n))) }
     let this = wrap_node(mut rt, n)
     let f = rt.host.dom.custom.defs[d].callbacks[which]
     let _ = call_reporting(mut rt, f, this, args)
@@ -610,8 +626,8 @@ priv fn check_forms(mut rt: js.Runtime) {
         let disabled = is_disabled(rt.host.doc, c.node)
         if form == c.form && disabled == c.disabled { continue }
         rt.host.dom.form_customs[i] = FormCustom { node: c.node, form, disabled }
-        if form != c.form { enqueue_call(mut rt, c.node, CB_FORM_ASSOCIATED) }
-        if disabled != c.disabled { enqueue_call(mut rt, c.node, CB_FORM_DISABLED) }
+        if form != c.form && has_callback(rt.host.dom.custom, c.node, CB_FORM_ASSOCIATED) { enqueue(mut rt, c.node, .FormAssociated { form }) }
+        if disabled != c.disabled && has_callback(rt.host.dom.custom, c.node, CB_FORM_DISABLED) { enqueue(mut rt, c.node, .FormDisabled { disabled }) }
     }
 }
 

@@ -45,6 +45,30 @@ test "wrappers: lists, ranges, records and walkers hold their nodes" {
     }
 }
 
+test "wrappers: a waiting form callback holds its form" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    install_bindings(mut rt, false)
+    let html = rt.host.doc.create_element("html")
+    let body = rt.host.doc.create_element("body")
+    let root = rt.host.doc.root
+    rt.host.doc.append(root, html)
+    rt.host.doc.append(html, body)
+    let _ = in_world(mut rt, "", "var log = []; customElements.define('x-f', class extends HTMLElement { static formAssociated = true; formAssociatedCallback(f) { log.push(f ? f.mark : '-') } }); (() => { const f = document.createElement('form'); f.mark = 1; document.body.append(f, document.createElement('x-f')) })()")
+    let form = rt.host.doc.at(body).first
+    let x = rt.host.doc.at(body).last
+    // No script is running, so the callbacks wait for a microtask.
+    insert_node(mut rt, form, x, base.NO_NODE)
+    remove_node(mut rt, x)
+    remove_node(mut rt, form)
+    rt.collect()
+    rt.collect()
+    rt.run_jobs() catch { js.Throw { .. } => {} }
+    assert in_world(mut rt, "", "log.join()") == "1,-"
+    }
+}
+
 test "wrappers: each node's root is found once, whatever the order, through shadow trees" {
     let d = dom.Document.new()
     let rng = std.rand.seeded(3)

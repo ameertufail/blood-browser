@@ -320,6 +320,37 @@ test "DOM: form-associated elements hear of their form and of being disabled" {
     }
 }
 
+/// What the callbacks of `<x-f>` hear while `source` runs; `q` finds an element.
+priv fn verify_form_calls(markup: str, source: str, expected: str) needs { jsjit.RunGenerated } fails { std.sys.IoError } {
+    verify_page(markup, "let log = []; customElements.define('x-f', class extends HTMLElement { static formAssociated = true; formAssociatedCallback(f) { log.push(f ? f.id : '-') } formDisabledCallback(d) { log.push(d) } }); const q = s => doc.querySelector(s); log = []; $source; log.join(' ')", expected)?
+}
+
+test "DOM: form callbacks get the form at each change, not the one after the whole move" {
+    provide { jsjit.RunGenerated.Off } {
+    let forms = "<form id=a><p><x-f></x-f></p></form><form id=b></form>"
+    verify_form_calls(forms, "q('#b').append(q('x-f'))", "- b")?
+    verify_form_calls(forms, "q('#b').append(q('p'))", "- b")?
+    verify_form_calls(forms, "q('#a').append(q('x-f'))", "- a")?
+    verify_form_calls(forms, "q('#b').insertBefore(q('x-f'), null)", "- b")?
+    verify_form_calls(forms, "q('#b').replaceChildren(q('x-f'))", "- b")?
+    verify_form_calls(forms, "const x = q('x-f'); x.remove(); q('#b').append(x)", "- b")?
+    verify_form_calls("<form id=a></form><form id=b></form><x-f form=a></x-f>", "q('x-f').setAttribute('form', 'b')", "b")?
+    verify_form_calls("<form id=a></form><form id=b></form><x-f form=a></x-f>", "q('#b').append(q('x-f'))", "- a")?
+    verify_form_calls("<form id=a><x-f></x-f></form><div></div>", "const s = q('div').attachShadow({ mode: 'open' }); s.innerHTML = '<form id=s></form>'; s.firstChild.append(q('x-f'))", "- s")?
+    }
+}
+
+test "DOM: formDisabledCallback gets the state at each change" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_form_calls("<fieldset disabled><x-f></x-f></fieldset><div></div>", "q('div').append(q('x-f'))", "false")?
+    verify_form_calls("<fieldset disabled><x-f></x-f></fieldset>", "q('fieldset').append(q('x-f'))", "false true")?
+    verify_form_calls("<fieldset disabled><p><x-f></x-f></p></fieldset><fieldset id=z disabled></fieldset>", "q('#z').append(q('p'))", "false true")?
+    verify_form_calls("<form id=a><fieldset disabled><x-f></x-f></fieldset></form><form id=b></form>", "q('#b').append(q('x-f'))", "- false b")?
+    // The first callback changes what the second one was queued for.
+    verify_page("<x-g></x-g><form id=b><fieldset disabled></fieldset></form>", "const log = []; customElements.define('x-g', class extends HTMLElement { static formAssociated = true; formAssociatedCallback(f) { log.push(f.id); doc.querySelector('fieldset').disabled = false } formDisabledCallback(d) { log.push(d) } }); doc.querySelector('fieldset').append(doc.querySelector('x-g')); log.join(' ')", "b true false")?
+    }
+}
+
 test "innerText respects skipped boxes, closed disclosures and visible descendants" {
     provide { jsjit.RunGenerated.Off } {
     let src = "<main id=m>a<div style='content-visibility:hidden'>x<span id=t>kid</span></div>b<details>under<span>kid</span><summary>top</summary><summary>again</summary></details>c<div style='visibility:hidden'>h<br><span style='visibility:visible'>end</span></div>d</main>"
