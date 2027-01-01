@@ -1429,7 +1429,8 @@ priv fn fj_array(mut rt: Runtime, mut p: FastJson, depth: u32) -> Value fails { 
         if !fast.is_empty() { return fast }
     }
 
-    let init_cap = std.num.min(std.num.max(8, (p.len - p.pos) / 32), 1024)
+    // Remaining document size predicts the root array, not each nested list.
+    let init_cap = if depth == 1 { std.num.min(std.num.max(8, (p.len - p.pos) / 32), 1024) } else { 4 }
     let items: Vec<Value> = Vec.with_capacity(init_cap)
     loop {
         let v = fj_value(mut rt, mut p, depth)?
@@ -1556,7 +1557,7 @@ priv fn fj_object(mut rt: Runtime, mut p: FastJson, depth: u32) -> Value fails {
     if rec_ok && rec_n > 0 {
         let final_shape = rt.shape_of(o_ix)
         let fs = rt.shapes[final_shape]
-        if fs.count == rec_n && fs.hidden == 0 && fs.count <= fs.inline_slots &&
+        if fs.count == rec_n && fs.hidden == 0 &&
             fs.flags & (SF_DICT | SF_INDEXES) == 0 && rt.elems(o_ix) == 0 {
             let slots_linear = true
             for j in 0u32..rec_n {
@@ -1564,6 +1565,15 @@ priv fn fj_object(mut rt: Runtime, mut p: FastJson, depth: u32) -> Value fails {
                 if pr.slot != j || pr.key != rec_keys[j].bits || pr.flags != PLAIN { slots_linear = false; break }
             }
             if slots_linear {
+                // Predict a layout wide enough for all fields even when
+                // the first object outgrew the default inline capacity.
+                if fs.count > fs.inline_slots {
+                    final_shape = rt.root_shape(fs.proto, CLASS_OBJECT, 0, rec_n)
+                    for j in 0u32..rec_n {
+                        final_shape = rt.shape_with(final_shape, rec_keys[j], PLAIN)
+                        if final_shape == 0 { return o_val }
+                    }
+                }
                 p.pred_shape = final_shape
                 p.pred_count = rec_n
                 p.pred_keys = rec_keys

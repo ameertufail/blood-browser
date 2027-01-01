@@ -23,7 +23,14 @@ priv fn lib_mix(x: u32) -> u32 {
 @inline
 priv fn collection_hash(mut rt: Runtime, k: Value) -> u32 {
     if k.is_int() { return lib_mix(k.ix()) }
-    if k.is_string() { return lib_mix(rt.str_hash(k)) }
+    if k.is_string() {
+        // Rope word 1 holds children, not a cached hash.
+        if rt.heap[k.ix()] & HF_ROPE == 0 {
+            let hash = (rt.heap[k.ix() + 1] >> 32).to_u32()
+            if hash != 0 { return lib_mix(hash) }
+        }
+        return lib_mix(rt.str_hash(k))
+    }
     if k.is_bigint() {
         let h: u32 = 1
         for d in rt.bigint_digits(k) { h = lib_mix(h ^ d.to_u32() ^ (d >> 32).to_u32()) }

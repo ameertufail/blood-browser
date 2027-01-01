@@ -7,6 +7,7 @@ priv fn weak_key(rt: Runtime, x: Value) -> bool {
     x.is_object() || (x.is_symbol() && !rt.symbol_registry.contains(x))
 }
 
+@overflow(wrap)
 priv fn weak_slot(rt: Runtime, list: u32, key: Value) -> u32 {
     let mask = rt.list_cap(list) / 2 - 1
     let i = lib_mix(key.ix()) & mask
@@ -73,12 +74,14 @@ priv fn weak_call(mut rt: Runtime, op: u32, set: bool, o: Value, x: Value, y: Va
     if op != 3 && found { return rt.val(at + 1) }
     if op == 4 { return UNDEFINED }
     let value = if op == 6 { rt.call(y, UNDEFINED, [x])? } else if set { TRUE } else { y }
-    table = rt.hidden(o, 0).ix()
+    // Only the computed callback can invalidate the original probe.
+    if op == 6 { table = rt.hidden(o, 0).ix(); at = 0 }
     if rt.hidden(o, 1).ix() >= rt.list_cap(table) / 4 {
         weak_grow(mut rt, o)?
         table = rt.hidden(o, 0).ix()
+        at = 0
     }
-    at = weak_slot(rt, table, x)
+    if at == 0 { at = weak_slot(rt, table, x) }
     if rt.val(at).is_empty() { rt.set_hidden(o, 1, Value.raw(rt.hidden(o, 1).bits + 1)) }
     rt.set_val(at, x)
     rt.set_val(at + 1, value)

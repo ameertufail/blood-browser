@@ -35,10 +35,10 @@ priv fn typed_get_quick(rt: Runtime, o: u32, index: u32) -> Value {
 
 /// `o.length` at a site whose cached accessor is the built-in getter of typed arrays, or EMPTY when the general rules are needed.
 @inline(never)
-priv fn typed_length_quick(rt: Runtime, site: u32, v: Value) -> Value {
+priv fn typed_length_quick(rt: Runtime, at: u32, v: Value) -> Value {
     let o = v.ix()
-    if rt.sites[site].slot == OWN_ACCESS || (rt.heap[o] >> 32).to_u8() != CLASS_TYPED_ARRAY { return EMPTY }
-    let f = rt.val(rt.heap[rt.sites[site].holder].to_u32() + 1)
+    if (rt.heap[o] >> 32).to_u8() != CLASS_TYPED_ARRAY { return EMPTY }
+    let f = rt.val(rt.heap[at].to_u32() + 1)
     if !f.is_object() || (rt.heap[f.ix()] >> 32).to_u8() != CLASS_NATIVE || quick_number(rt, f) != Q_TYPED_LENGTH { return EMPTY }
     let place = rt.hidden(rt.val(o + 2), 0)
     let off = rt.val(o + 3)

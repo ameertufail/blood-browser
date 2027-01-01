@@ -64,7 +64,35 @@ priv fn install_strings(mut rt: Runtime) needs { jsjit.RunGenerated } {
 }
 
 priv fn string_dispatch(mut rt: Runtime, id: u32, base: u32, argc: u32) -> bool needs { jsjit.RunGenerated } {
-    let v = string_call(mut rt, id, Args { base, argc }) catch { Throw { v } => { return rt.threw(v) } }
+    // With primitive strings and no position there are no coercion hooks.
+    let a = Args { base, argc }
+    let receiver = rt.this(a)
+    if receiver.is_string() {
+        if id == 27 || id == 28 {
+            let c = rt.chars(receiver)
+            if !c.wide && is_ascii(rt.narrow(c)) {
+                rt.ret = ascii_case(mut rt, receiver, c, id == 27)
+                return true
+            }
+        } else if (id == 13 || id == 14 || id == 16) && argc == 1 {
+            let needle = rt.arg(a, 0)
+            if needle.is_string() {
+                let text = rt.chars(receiver)
+                let pat = rt.chars(needle)
+                if !text.wide && !pat.wide && text.len <= 64 {
+                    if id == 16 { rt.ret = Value.bool(match_units(rt, text, pat, 0)); return true }
+                    let at = match find_bytes(rt.narrow(text), rt.narrow(pat), 0) {
+                        .At(i) => i.to_i32()
+                        .Nowhere => -1
+                        .Slow(_) => -1 // impossible: at most 64 * 64 bytes compared
+                    }
+                    rt.ret = if id == 13 { Value.bool(at >= 0) } else { Value.int(at) }
+                    return true
+                }
+            }
+        }
+    }
+    let v = string_call(mut rt, id, a) catch { Throw { v } => { return rt.threw(v) } }
     rt.ret = v
     true
 }
@@ -284,12 +312,13 @@ priv fn string_search(mut rt: Runtime, id: u32, s: Value, arg: Value, pos: Value
 
 /// The store may move on reservation. Fold only in the newly
 /// appended tail, never in the (possibly shared) input.
+@overflow(wrap)
 priv fn ascii_case(mut rt: Runtime, s: Value, c: Chars, lower: bool) -> Value {
     let first: u8 = if lower { 'A' } else { 'a' }
     let src = rt.latin[c.off.to_u64()..c.off.to_u64() + c.len.to_u64()]
     let changed = false
     for b in src {
-        if b >= first && b <= first + 25 { changed = true; break }
+        if b - first <= 25 { changed = true; break }
     }
     if !changed { return s }
     let off = rt.latin.len()
@@ -297,7 +326,7 @@ priv fn ascii_case(mut rt: Runtime, s: Value, c: Chars, lower: bool) -> Value {
     let bytes = rt.latin.slice_mut(off, off+c.len.to_u64())
     for i in 0..bytes.len() {
         let b = bytes[i]
-        bytes[i] = if b >= first && b <= first+25 { b ^ 32 } else { b }
+        bytes[i] = if b - first <= 25 { b ^ 32 } else { b }
     }
     string_cell(mut rt, off.to_u32(), c.len, false)
 }

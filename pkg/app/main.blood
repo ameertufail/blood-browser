@@ -47,7 +47,7 @@ pub fn main() -> u8 {
             if chrome_pdf_args(args)? is .Some(pdf) {
                 let b = parse_batch(.Pdf, pdf)?
                 set_network(mut b.job, chrome_network(args)?)
-                return run_batch(b, entered)?
+                return run_batch(mut b, entered)?
             }
             if wants_driver(args) || wants_cdp(args) {
                 if std.os.target() is .Windows { std.sys.Stdio.eprintln("blood-browser: CDP and WebDriver servers are not available in the experimental Windows build. Use WSL: https://github.com/context-dot-dev/blood-browser/blob/main/docs/WINDOWS.md"); return 2 }

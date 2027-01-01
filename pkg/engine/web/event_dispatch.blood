@@ -235,6 +235,8 @@ priv fn invoke_step(mut rt: js.Runtime, h: Handle, event: js.Value, name: str, p
             compiled
         } else { cb }
         if !listener.is_nullish() {
+            // A listener can be a bound native and never enter the interpreter.
+            rt.host.scheduler.note_activity()
             // `window.event` is that of the window the listener comes from.
             // Follow local binds, but a script proxy belongs to its own window.
             let source = listener
