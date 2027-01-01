@@ -9,12 +9,16 @@ pub struct Sheet {
     pub source: str
     pub at_rules: Vec<AtRule> = []
     pub rules: Vec<Rule> = []
-    pub layers: Vec<str> = []
+    pub layers: Vec<LayerName> = []
     /// The same number for the same rules, given by whoever parses and edits them; 0 when nobody does.
     pub edition: u64 = 0
     /// Place among the author sheets of the one that holds the rules, when several trees adopt the same sheet.
     pub same: u32 = OWN_RULES
 }
+/// A layer in the order of its first mention, with the `@media` and `@supports` around that mention: it has no
+/// place in the order while one of them is false. Other conditions can differ by element, so they don't count.
+@derive(Eq)
+pub struct LayerName { pub name: str, priv conditions: Vec<(str, str)> = [] }
 /// Kept even for rules consumed outside style resolution (fonts, imports, printing, animations).
 pub struct AtRule { priv layer_name: str = "", priv conditions: Vec<(str,str)> = [], pub name: str, pub prelude: str, pub body: str, pub text: str }
 pub struct Rule {
@@ -61,6 +65,17 @@ priv struct RuleCtx {
     conditions: Vec<(str, str)> = []
     scope_body: bool = false
     layer_name: str = ""
+}
+/// Another mention of a layer, unless an earlier one holds whenever this one does.
+priv fn add_layer(mut sheet: Sheet, name: str, around: Vec<(str, str)>) {
+    let conditions: Vec<(str, str)> = []
+    for cond in around {
+        if cond.0 == "media" || cond.0 == "supports" { conditions.push((cond.0.clone(), cond.1.clone())) }
+    }
+    for old in sheet.layers {
+        if old.name == name && (old.conditions.is_empty() || old.conditions == conditions) { return }
+    }
+    sheet.layers.push(LayerName { name: base.own(name), conditions: move conditions })
 }
 priv fn flush(mut sheet: Sheet, s: Src, move ctx: RuleCtx, mut b: Block) {
     if b.declarations.is_empty() || ctx.parent.is_empty() { return }
@@ -167,7 +182,7 @@ priv fn rules(mut sheet: Sheet, s: Src, start: u32, stop: u32, move ctx: RuleCtx
                     let layer = part.clone()
                     if layer == "" { layer = "#${sheet.at_rules.len()}" }
                     if ctx.layer_name != "" { layer = "${ctx.layer_name}.$layer" }
-                    if !sheet.layers.contains(layer) { sheet.layers.push(layer.clone()) }
+                    add_layer(mut sheet, layer, ctx.conditions)
                     next.layer_name = move layer
                 }
             } else if name == "starting-style" {

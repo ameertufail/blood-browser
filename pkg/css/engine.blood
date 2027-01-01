@@ -451,7 +451,7 @@ priv fn reindex(mut e: Engine) {
     e.cyclic.clear()
     e.escapes = Escapes {}
     e.reads_forms = false
-    let layers = layer_ranks(e.sheets,e.author_start)
+    let layers = layer_ranks(e.sheets,e.author_start,e.media,mut queries,mut features)
     let reg_ranks: Map<str,u32> = Map.new()
     let vars = !e.reader || reader_vars(e)
     for i in 0..e.sheets.len() {
