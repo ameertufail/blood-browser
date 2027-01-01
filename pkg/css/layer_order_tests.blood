@@ -1,0 +1,113 @@
+namespace css
+
+/// Two layers where the one that comes last in the order wins: `a` is green, `b` is red.
+priv const B_THEN_A: str = "@layer b { p { color:red } } @layer a { p { color:green } }"
+priv const GREEN: str = "rgb(0, 128, 0)"
+priv const RED: str = "rgb(255, 0, 0)"
+
+priv fn one_paragraph(mut d: dom.Document) -> base.NodeId {
+    let p = d.create_element("p")
+    d.append(d.root,p)
+    p
+}
+priv fn color_with(source: str) -> str {
+    let d = dom.Document.new()
+    let p = one_paragraph(mut d)
+    let e = Engine.new(Media {})
+    e.set_sheets([parse_sheet(source,"")])
+    let st = e.style_all(mut d)
+    computed_text(st,p,.None,"color")
+}
+
+test "a layer named where @media or @supports is false has no place in the order" {
+    for first in ["@media print { @layer a; }", "@media print { @layer a { p { color:blue } } }", "@media print { @layer { p { color:blue } } }",
+                  "@supports (display:nope) { @layer a; }", "@media print { @media screen { @layer a; } }", "@media screen { @media print { @layer a; } }",
+                  "@media print { @container (width > 1px) { @layer a; } }", "@container (width > 1px) { @media print { @layer a; } }",
+                  "@media print { @supports (display:grid) { @layer a; } }", "p { @media print { @layer a { color:blue } } }"] {
+        assert color_with("$first $B_THEN_A") == GREEN
+    }
+    // The order is the other way round for important declarations.
+    assert color_with("@media print { @layer a; } @layer b { p { color:red!important } } @layer a { p { color:green!important } }") == RED
+    assert color_with("""
+    @media print { @layer a; }
+    @layer b { @property --x { syntax:"<color>"; inherits:false; initial-value:red } }
+    @layer a { @property --x { syntax:"<color>"; inherits:false; initial-value:green } }
+    p { color:var(--x) }
+    """) == GREEN
+}
+
+test "a layer named where the conditions hold, or can differ by element, keeps its place" {
+    for first in ["@media screen { @layer a; }", "@supports (display:grid) { @layer a; }", "@media print { @layer a; } @media screen { @layer a; }",
+                  "@media screen { @layer a; } @media print { @layer a; }", "@container (width < 1px) { @layer a; }", "@scope (x) { @layer a; }",
+                  "@starting-style { @layer a; }", "@layer a; @media print { @layer a; }"] {
+        assert color_with("$first $B_THEN_A") == RED
+    }
+}
+
+test "sublayers and layers of an import count by the conditions around them" {
+    assert color_with("@layer o { @media print { @layer a; } $B_THEN_A }") == GREEN
+    assert color_with("@layer o { @media screen { @layer a; } $B_THEN_A }") == RED
+    assert color_with("@media print { @layer o.a; } @layer o.b { p { color:red } } @layer o.a { p { color:green } }") == GREEN
+    // Nor does the outer layer of a name get a place.
+    assert color_with("@media print { @layer a.x; } $B_THEN_A") == GREEN
+    for medium in ["print", "screen"] {
+        let d = dom.Document.new()
+        let p = one_paragraph(mut d)
+        let sh = parse_sheet("@media $medium { @layer a; } $B_THEN_A","")
+        sh.include_in([],"base")
+        let e = Engine.new(Media {})
+        e.set_sheets([move sh])
+        let st = e.style_all(mut d)
+        assert computed_text(st,p,.None,"color") == (if medium == "print" { GREEN } else { RED })
+    }
+}
+
+test "the order of layers follows the media, also across sheets" {
+    let d = dom.Document.new()
+    let p = one_paragraph(mut d)
+    let e = Engine.new(Media { width:900.0 })
+    e.set_sheets([parse_sheet("@media (min-width:800px) { @layer a; }",""), parse_sheet(B_THEN_A,"")])
+    let st = e.style_all(mut d)
+    assert computed_text(st,p,.None,"color") == RED
+    e.media.width = 600.0
+    e.restyle(mut d,mut st)
+    assert computed_text(st,p,.None,"color") == GREEN
+    e.media.width = 800.0
+    e.restyle(mut d,mut st)
+    assert computed_text(st,p,.None,"color") == RED
+    e.media.width = 600.0
+    e.restyle(mut d,mut st)
+    // The sheet with the condition goes, and comes back with one that holds.
+    e.set_sheets([parse_sheet(B_THEN_A,"")])
+    e.restyle(mut d,mut st)
+    assert computed_text(st,p,.None,"color") == GREEN
+    e.set_sheets([parse_sheet("@media (max-width:700px) { @layer a; }",""), parse_sheet(B_THEN_A,"")])
+    e.restyle(mut d,mut st)
+    assert computed_text(st,p,.None,"color") == RED
+}
+
+test "a shadow tree orders its layers by the media, and so does a tree that shares the sheet" {
+    let d = dom.Document.new()
+    let inside: Vec<base.NodeId> = []
+    let roots: Vec<base.NodeId> = []
+    for i in 0..2 {
+        let h = d.create_element("x-box")
+        d.append(d.root,h)
+        let root = d.create_shadow(h,0)
+        let p = d.create_element("p")
+        d.append(root,p)
+        roots.push(root)
+        inside.push(p)
+    }
+    let e = Engine.new(Media { width:900.0 })
+    let sh = parse_sheet("@media (min-width:800px) { @layer a; } $B_THEN_A","")
+    sh.in_tree(roots[0])
+    let other = Sheet { base_url: "", source: "", same: 0 }
+    other.in_tree(roots[1])
+    e.set_sheets([move sh, move other])
+    let st = e.style_all(mut d)
+    for p in inside { assert computed_text(st,p,.None,"color") == RED }
+    e.media.width = 600.0
+    e.restyle(mut d,mut st)
+    for p in inside { assert computed_text(st,p,.None,"color") == GREEN }
+}
