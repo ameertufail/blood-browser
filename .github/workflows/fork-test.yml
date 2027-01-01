@@ -1,0 +1,63 @@
+name: Fork test
+on:
+  push:
+    branches: ['test-r5*']
+permissions:
+  contents: read
+concurrency:
+  group: fork-r5-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  OWN: "pkg/paint/images_tests.blood "
+  SRC: "pkg/paint/damaged.blood "
+  BASE: "11fa9ef580cbbaf89b50aec3b4915760031a925c"
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    name: ${{ matrix.kind }}
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [own]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: packaging/ci/provision-compiler-memory.sh
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld fonts-liberation binutils >/dev/null
+          ./install.sh toolchain
+      - name: Run
+        shell: bash
+        env:
+          KIND: ${{ matrix.kind }}
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH" BLOOD_TEST_VM=1
+          note() { printf '::%s::%s\n' "$1" "$(cut -c1-300 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}')"; }
+          bad() { grep -iE -B1 -A3 '^refused|fail cases|^fail|rejected|^error|^ *-->|assert|timed? ?out' r.txt | head -40 | note error; tail -2 r.txt | note error; }
+          case $KIND in
+          own)
+            set +e
+            rc=0
+            for f in $OWN; do timeout 25m blood test "$f" --timeout 60 2>&1 | tee r.txt | tail -60 || { rc=1; bad; }; { echo "NEW CODE $f"; tail -1 r.txt; } | note notice; done
+            # The same tests on main's sources: they should fail.
+            for s in $SRC; do git checkout -q "$BASE" -- "$s" 2>/dev/null || git rm -qf "$s"; done
+            for f in $OWN; do test -f "$f" || continue; timeout 25m blood test "$f" --timeout 60 > o.txt 2>&1; c=$?; tail -60 o.txt; { echo "OLD CODE $f exit $c"; grep -iE '^refused|fail cases|^fail|rejected' o.txt | head -12; tail -1 o.txt; } | note notice; done
+            exit $rc ;;
+          check) blood check 2>&1 | tee r.txt | tail -80 || { bad; exit 1; } ;;
+          inventory|heavy-*|light-*)
+            export BLOOD_TEST_COHORT=1 BLOOD_NO_VERDICT_CACHE=1 BLOOD_QUERY_V2_COLD=1
+            if [ $KIND = inventory ]; then a=--inventory; else a="--shard $KIND"; fi
+            python3 packaging/ci/blood_test_shard.py --heavy-count 5 --light-count 2 $a 2>&1 | tee r.txt | tail -150 || { bad; exit 1; }
+            grep -E 'picked=' r.txt | tail -3 | note notice ;;
+          smoke)
+            export BLOOD_QUERY_V2_COLD=1
+            ./install.sh build 2>&1 | tee r.txt | tail -40 || { bad; exit 1; }
+            node tests/smoke/smoke.mjs "$HOME/.local/bin/blood-browser" --js 2>&1 | tee r.txt || { bad; exit 1; }; tail -1 r.txt | note notice
+            if test -f .github/extra.sh; then c=0; bash .github/extra.sh > x.txt 2>&1 || c=$?; cat x.txt; { echo "EXTRA exit $c"; { grep FAIL x.txt || :; } | head -20; { grep -v "^ok " x.txt || :; } | tail -40; grep -c "^ok " x.txt || :; } | note notice; exit $c; fi ;;
+          esac
