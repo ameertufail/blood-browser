@@ -368,6 +368,7 @@ priv fn blur_before_removal(mut rt: js.Runtime, node: base.NodeId) -> bool needs
     if parent.is_none() { return false }
     let focused = input_focused(rt.host)
     if focused.is_none() || !host_including_ancestor(rt.host.doc, node, focused) { return false }
+    let _ = take_composition(mut rt)
     input_focus(mut rt, base.NO_NODE)
     if rt.host.doc.at(node).parent != parent { fail dom_error(mut rt, "NotFoundError", "The node was moved during blur.") }
     true

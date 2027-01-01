@@ -1,0 +1,25 @@
+namespace app
+
+test "Input.imeSetComposition takes whole offsets and a whole replacement" {
+    provide { jsjit.RunGenerated.Off } {
+    let c = Cdp {
+        id: "top", config: CdpPageConfig {}, objects: Map.new(), functions: Map.new()
+        net: NetLog { reqs: Map.new() }, streams: Map.new(), cover: Coverage { used: Set.new() }
+        trace: Trace { events: std.bytes.Bytes.new(), before: Map.new() }, tx: std.bytes.Bytes.new(), rng: 0
+    }
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    let _ = p.set_content("<input id=e value=abcd>", "https://example.test/")
+    let _ = p.evaluate("e.focus()")?
+    for bad in [r#"{"selectionStart":0,"selectionEnd":0}"#, r#"{"text":1,"selectionStart":0,"selectionEnd":0}"#, r#"{"text":"X"}"#, r#"{"text":"X","selectionStart":0.5,"selectionEnd":1}"#,
+        r#"{"text":"X","selectionStart":1,"selectionEnd":1,"replacementStart":1}"#, r#"{"text":"X","selectionStart":1,"selectionEnd":1,"replacementStart":-1,"replacementEnd":1}"#] {
+        let got: i64 = 0
+        let v = std.json.Value.parse(bad)?
+        compose_command(mut c, mut p, v) catch { CdpError { code, .. } => got = code }
+        assert got == E_PARAMS
+    }
+    assert p.evaluate("e.value")? == "\"abcd\""
+    compose_command(mut c, mut p, std.json.Value.parse(r#"{"text":"あい","selectionStart":1,"selectionEnd":2,"replacementStart":1,"replacementEnd":3}"#)?)?
+    assert p.evaluate("[e.value,e.selectionStart,e.selectionEnd].join()")? == "\"aあいd,2,3\""
+    }
+}

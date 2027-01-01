@@ -98,7 +98,7 @@ priv fn key_notify(mut rt: js.Runtime, node: base.NodeId, name: str, k: KeyStrok
         else if k.code is "ShiftLeft" | "AltLeft" | "ControlLeft" | "MetaLeft" { 1 }
         else if k.code is "ShiftRight" | "AltRight" | "ControlRight" | "MetaRight" { 2 }
         else { 0 }
-    let h = KeyboardEvent_new(mut rt, name, KeyboardEventInit { base: move mods, location, repeat: k.repeat, key: k.key.clone(), code: k.code.clone(), key_code: if ch > 0 { ch } else { k.vk }, char_code: ch })
+    let h = KeyboardEvent_new(mut rt, name, KeyboardEventInit { base: move mods, location, repeat: k.repeat, is_composing: composed(rt).is_some(), key: k.key.clone(), code: k.code.clone(), key_code: if ch > 0 { ch } else { k.vk }, char_code: ch })
     let target = node_target(rt.host.doc, node)
     dispatch_event(mut rt, target, h, true)
 }
@@ -405,9 +405,9 @@ priv fn edit_value(rt: js.Runtime, n: base.NodeId) -> str {
     rt.host.doc.text_content(n)
 }
 
-priv fn edit_notify(mut rt: js.Runtime, n: base.NodeId, kind: str, data: Option<str>, before: bool) -> bool needs { jsjit.RunGenerated } {
-    let flags = EventInit { bubbles: true, composed: true, cancelable: before }
-    let init = InputEventInit { base: UIEventInit { base: move flags, r#view: WINDOW }, input_type: base.own(kind), data: data.clone() }
+priv fn edit_notify(mut rt: js.Runtime, n: base.NodeId, kind: str, data: Option<str>, before: bool, composing: bool = false) -> bool needs { jsjit.RunGenerated } {
+    let flags = EventInit { bubbles: true, composed: true, cancelable: before && !composing }
+    let init = InputEventInit { base: UIEventInit { base: move flags, r#view: WINDOW }, input_type: base.own(kind), data: data.clone(), is_composing: composing }
     if before { init.target_ranges = edit_target_ranges(mut rt, n, kind) }
     let has_ranges = !init.target_ranges.is_empty()
     let h = InputEvent_new(mut rt, if before { "beforeinput" } else { "input" }, init)
@@ -514,28 +514,10 @@ priv fn field_edit(mut rt: js.Runtime, n: base.NodeId, kind: str, mut data: Opti
         b = std.num.max(b, to)
     }
     let insert = if kind is "insertLineBreak" | "insertParagraph" { "\n" } else { data.clone() ?? "" }
-    // Each line break is one unit, as it is in the value.
-    insert = html_lf(insert)
-    if tag == "input" {
-        if data is .None && insert != "" { return false }
-        // One line stays one: the line breaks at the end go, the others become spaces.
-        let end = insert.len()
-        while end > 0 && insert.byte(end - 1) == '\n' { end -= 1 }
-        insert = insert[..end].clone()
-        insert = insert.replace("\n", " ")
-    }
-    let max = web.bind.integer(ha(rt.host.doc, n, "maxlength")) ?? -1
-    if insert != "" && max >= 0 && !(tag == "input" && input_type(rt.host.doc, n) == "number") {
-        // The selection is replaced. Count only the UTF-16 units that survive it.
-        let kept = units.to_u64() - (b-a).to_u64()
-        let room = if max.to_u64() > kept { max.to_u64() - kept } else { 0 }
-        if html_units(insert).to_u64() > room {
-            // A line break does nothing without room, unless it is pasted. Other text still replaces the
-            // selection, by nothing if need be.
-            if room == 0 && kind != "insertFromPaste" && insert.replace("\n", "") == "" { return false }
-            insert = first_units(insert, room)
-        }
-    }
+    if tag == "input" && data is .None && insert != "" { return false }
+    // The selection is replaced. Count only the UTF-16 units that survive it.
+    let .Some(fits) = field_fits(rt.host.doc, n, kind, insert, units.to_u64() - (b-a).to_u64()) else { return false }
+    insert = base.own(fits)
     let added = html_units(insert)
     // Listeners hear what went in.
     if data.is_some() { data = if insert == "" && kind == "insertFromPaste" { .None } else { .Some(insert.clone()) } }
@@ -548,15 +530,57 @@ priv fn field_edit(mut rt: js.Runtime, n: base.NodeId, kind: str, mut data: Opti
     // nothing went in: listeners hear of it, but the value has not changed.
     if next == current && added == 0 && kind != "insertFromPaste" { return false }
     let changed = next != current
+    // An input method goes on with what it was working on when other text changes.
+    let composing = Composition {}
+    if rt.host.events.input.composing.node == n && rt.host.events.input.composing.text == current {
+        composing = std.mem.replace(mut rt.host.events.input.composing, Composition {})
+    }
     if tag == "textarea" { HTMLTextAreaElement_set_value(mut rt, n, next) }
     else { set_typed(mut rt, n, next) catch { js.Throw { .. } => return false } }
     let caret = std.num.min(a.to_u64() + added.to_u64(), html_units(edit_value(rt, n)).to_u64()).to_u32()
     edit_set(mut rt.host, n, caret, caret)
+    if composing.node == n {
+        composition_follows(mut composing, a, b, added, edit_value(rt, n))
+        rt.host.events.input.composing = composing
+    }
     if changed { rt.host.events.input.edited = n }
     rt.host.html_api.data[i].user_edited = true
     // Whether it is valid can hang on this with the value as it was.
     rt.host.doc.note_state(n)
     true
+}
+
+/// The `maxlength` of a control, -1 for none.
+priv fn field_max(d: dom.Document, n: base.NodeId) -> i32 {
+    if html_tag(d, n) == "input" && input_type(d, n) == "number" { return -1 }
+    web.bind.integer(ha(d, n, "maxlength")) ?? -1
+}
+
+/// What of `text` goes into a control in which `kept` units stay. None when it does nothing at all.
+priv fn field_fits(d: dom.Document, n: base.NodeId, kind: str, text: str, kept: u64) -> Option<str> {
+    // Each line break is one unit, as it is in the value.
+    let insert = html_lf(text)
+    let line = html_tag(d, n) == "input"
+    // What an input method is still working on can be too long.
+    if kind == "insertCompositionText" { return .Some(if line { insert.replace("\n", "") } else { insert }) }
+    if line {
+        // One line stays one: the line breaks at the end go, the others become spaces.
+        let end = insert.len()
+        while end > 0 && insert.byte(end - 1) == '\n' { end -= 1 }
+        insert = insert[..end].clone()
+        insert = insert.replace("\n", " ")
+    }
+    let max = field_max(d, n)
+    if insert != "" && max >= 0 {
+        let room = if max.to_u64() > kept { max.to_u64() - kept } else { 0 }
+        if html_units(insert).to_u64() > room {
+            // A line break does nothing without room, unless it is pasted or settles a composition. Other text
+            // still replaces the selection, by nothing if need be.
+            if room == 0 && !(kind is "insertFromPaste" | "insertFromComposition") && insert.replace("\n", "") == "" { return .None }
+            insert = first_units(insert, room)
+        }
+    }
+    .Some(insert)
 }
 
 /// Where `execCommand` and inserted text go: the focused control, or the editable element that has the
