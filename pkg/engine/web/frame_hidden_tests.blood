@@ -51,6 +51,12 @@ test "nothing is hit in a frame without a box, until it has one again" {
     assert p.evaluate("[q(n.contentDocument), (n.className = '', q(n.contentDocument))].join(' ')")? == "\"null/ c/c,BODY,HTML\""
     // A host without a slot for it.
     assert p.evaluate("turn(() => w.attachShadow({ mode: 'open' }), () => w.shadowRoot.innerHTML = '<slot></slot>')")? == none
+    assert p.evaluate("w.shadowRoot.innerHTML = '<div><slot></slot></div>'; both() === shown")? == "true"
+    assert p.evaluate("var box=w.shadowRoot.firstChild; turn(() => box.style.contentVisibility='hidden', () => box.style.contentVisibility='')")? == "\"a/a,BODY,HTML b/b,BODY,HTML true\""
+    assert p.evaluate("turn(() => box.style.display='none', () => box.style.display='')")? == none
+    assert p.evaluate("box.style.contentVisibility='hidden'; f.slot='missing'; both()")? == "\"null/HTML null/HTML\""
+    assert p.evaluate("f.slot=''; both()")? == "\"null/HTML null/HTML\""
+    assert p.evaluate("box.style.contentVisibility=''; both() === shown")? == "true"
     // Points ask for no layout of the page around when nothing changed.
     let before = p.host.work.layouts
     assert p.evaluate("for (let i = 0; i < 20; i++) both(); both() === shown")? == "true"

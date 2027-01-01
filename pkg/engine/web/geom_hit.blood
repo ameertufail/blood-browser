@@ -443,7 +443,10 @@ priv fn only_skipped(h: Host, n: base.NodeId) -> bool {
     if !css.rendered_style(h.view.styles, id) || h.view.styles.pool[id].display is .Contents { return false }
     let at = n
     while at.is_some() && !unslotted(h, at) {
-        let up = flat_parent(h.doc, at)
+        // The skipped wrapper may be inside the shadow tree, above the assigned slot.
+        let slot = slot_of(h, at)
+        if slot.is_some() && h.view.unslotted_frames.contains(n.ix) { return false }
+        let up = if slot.is_some() { slot } else { flat_parent(h.doc, at) }
         if up.is_none() { return false }
         if collapsed_details(h, up) && !h.doc.is_element(at, base.atom.SUMMARY) { return true }
         let s = style_of(h, up)
