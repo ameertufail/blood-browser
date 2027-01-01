@@ -436,7 +436,7 @@ priv fn request_started(mut c: Cdp, mut p: web.Page, id: net.ReqId, req: net.Req
     }
     if !is_nav && c.net.reqs.get_view(raw) is .Some(old) && old.head is .Some(h) {
         name = old.id.clone()
-        redirect = ",\"redirectHasExtraInfo\":false,\"redirectResponse\":${response_json(h, 0, old.started)}"
+        redirect = ",\"redirectHasExtraInfo\":${h.wire.is_some()},\"redirectResponse\":${response_json(h, 0, old.started)}"
     }
     let kind = kind_of(req.dest)
     if req.dest is .Other && req.headers.any({ x => x.name == "sec-purpose" && x.value == "prefetch" }) { kind = "Prefetch" }
@@ -748,6 +748,15 @@ priv fn network_rule(v: std.json.Value) -> net.Rule {
     }
 }
 
+priv fn blocked_cookies(list: Vec<net.RefusedCookie>) -> str {
+    let out: Vec<str> = []
+    for r in list {
+        let cookie = if r.cookie is .Some(c) { ",\"cookie\":${cookie_json(c)}" } else { "" }
+        out.push("{\"blockedReasons\":${std.json.encode(r.reasons)},\"cookieLine\":${q(r.line)}$cookie}")
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
 /// Delivered as paired extra-info records, separate from the page's filtered
 /// response. Newlines in the dictionary preserve repeated header fields.
 priv fn cdp_wire_headers(mut c: Cdp, home: u32, name: str, h: net.Head, w: net.WireHeaders, started: f64) {
@@ -760,12 +769,17 @@ priv fn cdp_wire_headers(mut c: Cdp, home: u32, name: str, h: net.Head, w: net.W
         line = ",\"headersText\":${q(text)}"
     }
     c.emit_in(home, .Network, "Network.requestWillBeSentExtraInfo", "{\"requestId\":\"$name\",\"headers\":${headers_json(w.sent)},\"associatedCookies\":[],\"connectTiming\":{\"requestTime\":${num(started)}}}")
-    c.emit_in(home, .Network, "Network.responseReceivedExtraInfo", "{\"requestId\":\"$name\",\"headers\":${headers_json(w.received)},\"statusCode\":$status,\"blockedCookies\":[],\"resourceIPAddressSpace\":\"Unknown\"$line}")
+    c.emit_in(home, .Network, "Network.responseReceivedExtraInfo", "{\"requestId\":\"$name\",\"headers\":${headers_json(w.received)},\"statusCode\":$status,\"blockedCookies\":${blocked_cookies(w.refused)},\"resourceIPAddressSpace\":\"Unknown\"$line}")
 }
 
 
 priv fn record_redirect(mut c: Cdp, id: net.ReqId, head: net.Head) {
     edit(mut c.net.reqs, id.raw, { mut r => r.head = .Some(head.clone()) })
+    let .Some(r) = c.net.reqs.get_view(id.raw) else { return }
+    let name = r.id.clone()
+    let started = r.started
+    let home = c.request_home(id.raw)
+    if head.wire is .Some(w) && c.wanted(.Network) { cdp_wire_headers(mut c, home, name, head, w, started) }
 }
 
 /// Chrome's ordinary network buffers belong to the old document. Drop
