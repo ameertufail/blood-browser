@@ -290,6 +290,32 @@ priv fn expand(s: Src, p: u16, a: u32, z: u32) -> Option<Vec<Field>> {
                 if set < none { return .None }
             }
         }
+        .Columns => {
+            // Width and count both admit auto, so the word does not say which
+            // one it stands for. It is the start value of both: only count it.
+            let parts: u32 = 0
+            while i < z && !is_delim(s, i, '/') {
+                parts += 1
+                if parts > 2 { return .None }
+                if s.toks[i].kind is .Ident && tok_kw(s, i) == kw.AUTO { i += 1 }
+                else {
+                    let before = i
+                    for j in 0..2 {
+                        if !(out[j].v is .Global(_)) { continue }
+                        if parse_part(s, out[j].id, mut i, z) is .Some(v) { out[j].v = v.clone(); break }
+                    }
+                    if i == before { return .None }
+                }
+                skip_ws(s, mut i, z)
+            }
+            if parts == 0 { return .None }
+            // The height only comes after a slash. column-wrap is reset and has no place here.
+            if i < z {
+                i += 1
+                skip_ws(s, mut i, z)
+                out[2].v = parse_part(s, out[2].id, mut i, z)?
+            }
+        }
         .Box4 | .Radius => {
             let r = sh.kind is .Radius
             let x = quad(s, out[0].id, mut i, z, r)?

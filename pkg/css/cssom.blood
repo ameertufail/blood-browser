@@ -290,12 +290,17 @@ pub fn short_of(p: u16, vs: [Val]) -> str {
             for j in n..vs.len() { if !is_initial(id_at(p, j), vs[j]) { return "" } }
             any_text(p, vs, 3)
         }
-        .Any | .ListStyle | .Columns | .FontSynthesis => {
+        .Any | .ListStyle | .FontSynthesis => {
             if p == prop.TEXT_DECORATION && is_initial(id_at(p, 0), vs[0]) {
                 let rest = some_parts(p, vs, 1, vs.len())
                 return if rest.is_empty() { "none" } else { std.text.join(rest, " ") }
             }
             any_text(p, vs, vs.len())
+        }
+        .Columns => {
+            let out = any_text(p, vs, 2)
+            if !is_initial(id_at(p, 2), vs[2]) { out.push(" / "); out.push(val_text(vs[2])) }
+            out
         }
         .WhiteSpace => {
             match (key(vs[0]), key(vs[1])) {

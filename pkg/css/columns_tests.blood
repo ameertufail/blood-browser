@@ -1,0 +1,33 @@
+namespace css
+
+test "columns: auto may come before the width or the count" {
+    // As written, and as Chrome gives it back; "" for what it doesn't take.
+    for x in [("auto 12em", "12em"), ("12em auto", "12em"), ("auto 3", "3"), ("3 auto", "3"), ("auto auto", "auto"), ("auto", "auto")
+        ("3 12em", "12em 3"), ("12em 3", "12em 3"), ("12em", "12em"), ("3", "3"), ("auto 0", "0px"), ("AUTO 12EM", "12em"), ("auto/**/12em", "12em")
+        ("auto auto auto", ""), ("auto auto 3", ""), ("auto 12em auto", ""), ("auto 12em 3", ""), ("12em 5em", ""), ("auto 12em 5em", ""), ("3 4", "")
+        ("auto -1px", ""), ("auto 50%", ""), ("auto 1.5", ""), ("auto initial", ""), ("auto, auto", "")
+        ("auto wrap", ""), ("nowrap", ""), ("3 12em wrap", "")] {
+        assert Decls.parse("columns:${x.0}").get("columns") == x.1
+        assert Decls.parse("-webkit-columns:${x.0}").get("columns") == x.1
+        assert supports_value("columns", x.0) == (x.1 != "")
+    }
+    let d = Decls.parse("columns: auto 12em")
+    assert d.get("column-width") == "12em" && d.get("column-count") == "auto"
+    assert d.get("column-height") == "auto" && d.get("column-wrap") == "auto"
+    assert d.serialize() == "columns: 12em;"
+    // An invalid declaration leaves the earlier one.
+    assert Decls.parse("columns: auto 3; columns: 12em 5em").serialize() == "columns: 3;"
+}
+
+test "columns: a height comes after a slash" {
+    for x in [("12em / 5em", "12em / 5em"), ("auto / 5em", "auto / 5em"), ("auto 12em / 5em", "12em / 5em"), ("3 12em / 5em", "12em 3 / 5em")
+        ("12em / auto", "12em"), ("3 / 0", "3 / 0px"), ("/ 5em", ""), ("5em /", ""), ("3 / 50%", ""), ("3 / 5em 4em", ""), ("3 / 5em wrap", ""), ("3 / 5em / 5em", "")] {
+        assert Decls.parse("columns:${x.0}").get("columns") == x.1
+    }
+    let d = Decls.parse("columns: auto 3 / 5em")
+    assert d.get("column-width") == "auto" && d.get("column-count") == "3" && d.get("column-height") == "5em"
+    // The text must read back as the same declaration.
+    assert Decls.parse("column-width:12em;column-count:auto;column-height:5em;column-wrap:auto").serialize() == "columns: 12em / 5em;"
+    // The shorthand resets column-wrap and has no word for it.
+    assert Decls.parse("column-wrap:wrap;columns:3").get("column-wrap") == "auto"
+}

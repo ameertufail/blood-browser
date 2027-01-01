@@ -1,0 +1,23 @@
+namespace web
+
+/// The expected values are Chrome's.
+test "columns with auto before the width split the text, however they are set" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, """
+        <!doctype html><style>body{margin:0}div{width:400px;font:16px/20px monospace}#b{columns:auto 12em}#d{columns:2;columns:12em 5em}</style>
+        <div id=a style="columns: auto 12em">1<br>2<br>3<br>4</div>
+        <div id=b>1<br>2<br>3<br>4</div>
+        <div id=c>1<br>2<br>3<br>4</div>
+        <div id=d>1<br>2<br>3<br>4</div>
+        """)
+    assert run(mut rt, "look = e => { const s = getComputedStyle(e); return [s.columnWidth, s.columnCount, s.columns, e.offsetHeight].join() }; look(a)") == "192px,auto,192px,40"
+    assert run(mut rt, "look(b)") == "192px,auto,192px,40"
+    assert run(mut rt, "look(c)") == "auto,auto,auto,80"
+    assert run(mut rt, "c.style.columns = 'auto 12em'; look(c) + ' ' + c.style.cssText") == "192px,auto,192px,40 columns: 12em;"
+    assert run(mut rt, "c.style.cssText = 'columns: auto 2'; look(c) + ' ' + c.style.cssText") == "auto,2,2,40 columns: 2;"
+    assert run(mut rt, "c.style.cssText = '--w: 12em; columns: auto var(--w)'; look(c)") == "192px,auto,192px,40"
+    assert run(mut rt, "look(d)") == "auto,2,2,40"
+    }
+}
