@@ -141,6 +141,7 @@ priv fn insert_one(mut rt: js.Runtime, parent: base.NodeId, n: base.NodeId, befo
     let connected = rt.host.doc.is_connected(parent)
     if rt.host.doc.nodes[n.ix].owner != owner { adopt_tree(mut rt, n, owner) }
     rt.host.doc.insert_new(parent, n, before)
+    if !rt.host.html_api.past_names.is_empty() && rt.host.doc.nodes[n.ix].kind is .Element { check_past_names(mut rt.host, true) }
     let preferred = inserted_choice(rt.host.doc, n, base.NO_NODE)
     if rt.host.doc.shadows > 0 { slots_inserted(mut rt, parent, n) }
     if rt.host.dom.custom.active() { custom_inserted(mut rt, n, connected) }
@@ -171,6 +172,7 @@ priv fn insert_all(mut rt: js.Runtime, parent: base.NodeId, list: [base.NodeId],
         rt.host.doc.insert_new(parent, n, before)
         preferred = inserted_choice(rt.host.doc, n, preferred)
     }
+    if !rt.host.html_api.past_names.is_empty() { check_past_names(mut rt.host, true) }
     if rt.host.doc.shadows > 0 { for n in list { slots_inserted(mut rt, parent, n) } }
     if rt.host.dom.custom.active() { for n in list { custom_inserted(mut rt, n, connected) } }
     if !rt.host.dom.form_customs.is_empty() { check_forms(mut rt) }
@@ -260,6 +262,7 @@ priv fn take_out(mut rt: js.Runtime, n: base.NodeId, record: bool, known: u32 = 
     let connected = custom && rt.host.doc.is_connected(n)
     let slot = if rt.host.doc.shadows > 0 { slot_of(rt.host, n) } else { base.NO_NODE }
     rt.host.doc.remove(n)
+    if !rt.host.html_api.past_names.is_empty() && rt.host.doc.nodes[n.ix].kind is .Element { check_past_names(mut rt.host, false) }
     clear_detached_modals(mut rt.host)
     if rt.host.doc.shadows > 0 { slots_removed(mut rt, parent, n, slot) }
     if connected { custom_removed(mut rt, n) }
@@ -314,6 +317,7 @@ priv fn remove_children(mut rt: js.Runtime, parent: base.NodeId) -> Vec<base.Nod
     let slow = s.live_ranges > 0 || s.live_iterators > 0 || rt.host.doc.shadows > 0 || s.custom.active() || s.watched.len() > 0
     if !slow {
         let list = rt.host.doc.take_children(parent)
+        if !rt.host.html_api.past_names.is_empty() { check_past_names(mut rt.host, false) }
         clear_detached_modals(mut rt.host)
         rt.host.after_removal()
         return list
@@ -383,10 +387,12 @@ pub fn move_node(mut rt: js.Runtime, parent: base.NodeId, node: base.NodeId, chi
     if rt.host.dom.live_iterators > 0 { iterators_removing(mut rt, node) }
     let slot = if rt.host.doc.shadows > 0 { slot_of(rt.host, node) } else { base.NO_NODE }
     rt.host.doc.remove(node)
+    if !rt.host.html_api.past_names.is_empty() { check_past_names(mut rt.host, false) }
     if rt.host.doc.shadows > 0 { slots_removed(mut rt, from, node, slot) }
     if rt.host.dom.live_ranges > 0 && before.is_some() { ranges_inserted(mut rt, parent, before, 1) }
     let left = if before.is_some() { rt.host.doc.at(before).prev } else { rt.host.doc.at(parent).last }
     rt.host.doc.insert(parent, node, before)
+    if !rt.host.html_api.past_names.is_empty() { check_past_names(mut rt.host, true) }
     if rt.host.doc.shadows > 0 { slots_inserted(mut rt, parent, node) }
     if rt.host.dom.custom.active() && rt.host.doc.is_connected(node) { custom_moved(mut rt, node) }
     if !rt.host.dom.form_customs.is_empty() { check_forms(mut rt) }
