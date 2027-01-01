@@ -120,7 +120,7 @@ test "objects: a picture's address with a document behind it gets a frame, also 
     p.host.io.tap.mode = .Hold
     let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='30'/>"
     let count = 0u32
-    for c in [("html", "", "<title>Page</title>"), ("svg", "", svg), ("xml", "text/xml", svg)] {
+    for c in [("html", "", "<title>Page</title>"), ("svg", "", svg.clone()), ("xml", "text/xml", svg.clone())] {
         let url = "https://events.test/${c.0}.png"
         let _ = p.evaluate("o.data='$url'")?
         object_answer(mut p, url, url, c.1, c.2)
