@@ -516,14 +516,14 @@ priv fn overflow(mut c: Ctx, styles: css.Styles) {
     let need: Vec<bool> = Vec.filled(n.to_u64(),!c.resuming)
     let moved: Vec<u32> = []
     if c.resuming { changed_since(c,mut need,mut moved) }
-    c.before = Vec.filled(n.to_u64(),base.Point { x:0.0,y:0.0 })
+    c.before = Vec.filled(n.to_u64(),base.Edges { t:0.0,r:0.0,b:0.0,l:0.0 })
     let count: Vec<u32> = Vec.filled(n.to_u64(),0)
     // Where inline content with hanging spaces ends without them. Only blocks measured again ask for it.
     let hung: Map<u32,f32> = Map.new()
     for b in 0..n {
         if !need[b] {
             // The web layer measures how far the text of a field scrolls.
-            if c.t.boxes[b].kind is .Replaced { own_extent(mut c,b); settle_overflow(mut c,b,c.before[b].x,c.before[b].y) }
+            if c.t.boxes[b].kind is .Replaced { own_extent(mut c,b); settle_overflow(mut c,b,c.before[b].l,c.before[b].t) }
             continue
         }
         let p = c.t.boxes[b].origin
@@ -551,7 +551,7 @@ priv fn overflow(mut c: Ctx, styles: css.Styles) {
         while b != 0 && b != NONE {
             let p = c.t.boxes[b].origin
             if p == NONE { break }
-            settle_overflow(mut c,b,c.before[b].x,c.before[b].y)
+            settle_overflow(mut c,b,c.before[b].l,c.before[b].t)
             reach_out(mut c,styles,hung,b)
             count[p] -= 1
             if count[p] != 0 { break }
@@ -559,7 +559,7 @@ priv fn overflow(mut c: Ctx, styles: css.Styles) {
             count[p] = NONE
         }
     }
-    if need[0] { settle_overflow(mut c,0,c.before[0].x,c.before[0].y) }
+    if need[0] { settle_overflow(mut c,0,c.before[0].l,c.before[0].t) }
     if !c.notes.is_empty() {
         for b in 0..n { if need[b] { note_extent(mut c,b); c.notes[b].before = c.before[b] } }
         for b in moved { note_extent(mut c,b) }
@@ -599,18 +599,22 @@ priv fn changed_since(c:Ctx,mut need:Vec<bool>,mut moved:Vec<u32>) {
 /// What `b` covers by itself, before its contents are added.
 priv fn own_extent(mut c:Ctx,b:u32) {
     let bd = c.t.boxes[b].scroll_edges()
-    c.before[b].x = 0.0
-    c.before[b].y = 0.0
+    c.before[b] = base.Edges { t:0.0,r:0.0,b:0.0,l:0.0 }
     c.t.boxes[b].scrolls_left = c.tx(b).rtl && c.tx(b).mode is .HorizontalTb
     c.t.boxes[b].scroll_w = fmax(0.0,c.t.boxes[b].w - bd.l - bd.r)
     c.t.boxes[b].scroll_h = fmax(0.0,c.t.boxes[b].h - bd.t - bd.b)
     if !(c.t.boxes[b].kind is .Text | .Inline) { c.t.boxes[b].scroll_back = runs_back(c,b) }
-    if b != 0 && !c.has(b,W_VIEWPORT_OVERFLOW) &&
-        (!(c.st(b).overflow_x is .Visible | .Clip) || !(c.st(b).overflow_y is .Visible | .Clip)) {
+    if b != 0 && is_port(c,b) {
         let begins = padded_extent(mut c,b)
-        c.before[b].x = begins.x
-        c.before[b].y = begins.y
+        c.before[b].l = begins.x
+        c.before[b].t = begins.y
     }
+}
+
+/// Whether the contents of `b` scroll in it: the viewport, or a scroll container of its own.
+priv fn is_port(c:Ctx,b:u32) -> bool {
+    b == 0 || !c.has(b,W_VIEWPORT_OVERFLOW) &&
+        (!(c.st(b).overflow_x is .Visible | .Clip) || !(c.st(b).overflow_y is .Visible | .Clip))
 }
 
 /// Add the extent of `b`, which is final, to that of the box it is placed in.
@@ -624,12 +628,12 @@ priv fn reach_out(mut c:Ctx,styles:css.Styles,hung:Map<u32,f32>,b:u32) {
     // What paint containment clips can't be scrolled to either.
     let contained = c.st(b).contain & 4 != 0 && !(x.kind is .Inline | .Text | .TableRow | .TableGroup | .TableColumn)
     if !contained && (c.st(b).overflow_x is .Visible || c.has(b,W_VIEWPORT_OVERFLOW)) {
-        if x.scroll_back & 1 == 0 { w = fmax(w,x.scroll_w + x.border.l) }
-        l = fmax(0.0,c.before[b].x - x.border.l)
+        w = fmax(w,(if x.scroll_back & 1 == 0 { x.scroll_w } else { c.before[b].r }) + x.border.l)
+        l = fmax(0.0,c.before[b].l - x.border.l)
     }
     if !contained && (c.st(b).overflow_y is .Visible || c.has(b,W_VIEWPORT_OVERFLOW)) {
-        if x.scroll_back & 2 == 0 { h = fmax(h,x.scroll_h + x.border.t) }
-        t = fmax(0.0,c.before[b].y - x.border.t)
+        h = fmax(h,(if x.scroll_back & 2 == 0 { x.scroll_h } else { c.before[b].b }) + x.border.t)
+        t = fmax(0.0,c.before[b].t - x.border.t)
     }
     // Spaces that collapse away at the end of a line have no box to scroll to.
     let nothing = x.kind is .Text && x.w <= 0.0
@@ -641,6 +645,7 @@ priv fn reach_out(mut c:Ctx,styles:css.Styles,hung:Map<u32,f32>,b:u32) {
         // Where it begins: before the padding edge it is overflow to the left or top.
         let low_x = x.x - l
         let low_y = x.y - t
+        let slot = false
         if c.st(b).transformed && x.style < styles.pool.len() &&
             !(x.kind is .Text | .Inline | .Break | .WordBreak | .Marker) &&
             !styles.pool[x.style].transform.is_empty() {
@@ -656,21 +661,38 @@ priv fn reach_out(mut c:Ctx,styles:css.Styles,hung:Map<u32,f32>,b:u32) {
             bottom = sane(x.y + oy + origin.y + fmax(m.b*w,0.0) + fmax(m.d*h,0.0))
             low_x = sane(x.x + ox + origin.x + fmin(m.a*w,0.0) + fmin(m.c*h,0.0))
             low_y = sane(x.y + oy + origin.y + fmin(m.b*w,0.0) + fmin(m.d*h,0.0))
-            // An in-flow child also occupies its original slot.
-            // Neither absolute positioning nor the untranslated
-            // intermediate position of a relative box creates one.
-            if !c.has(b,W_OOF) {
-                right = fmax(right,x.x - c.w[b].rx + x.w)
-                bottom = fmax(bottom,x.y - c.w[b].ry + x.h)
-                low_x = fmin(low_x,x.x - c.w[b].rx)
-                low_y = fmin(low_y,x.y - c.w[b].ry)
+            slot = !c.has(b,W_OOF)
+        }
+        // Nothing scrolls to what lies wholly before the start of `p` on either axis, so its size on
+        // the other axis doesn't count. Only the place of an in-flow box does.
+        if is_port(c,p) {
+            let past_x = if back & 1 == 0 { right <= bd.l + EPS } else { low_x >= c.t.boxes[p].w - bd.r - EPS }
+            let past_y = if back & 2 == 0 { bottom <= bd.t + EPS } else { low_y >= c.t.boxes[p].h - bd.b - EPS }
+            if past_x || past_y {
+                if c.has(b,W_OOF) { return }
+                slot = true
+                right = -FAR
+                bottom = -FAR
+                low_x = FAR
+                low_y = FAR
             }
+        }
+        // An in-flow child also occupies its original slot.
+        // Neither absolute positioning nor the untranslated
+        // intermediate position of a relative box creates one.
+        if slot {
+            right = fmax(right,x.x - c.w[b].rx + x.w)
+            bottom = fmax(bottom,x.y - c.w[b].ry + x.h)
+            low_x = fmin(low_x,x.x - c.w[b].rx)
+            low_y = fmin(low_y,x.y - c.w[b].ry)
         }
         if x.kind is .Text | .Inline | .Break && hung.lookup(b) is .Some(end) && right > end && in_lines(c,b,p) { right = end }
         if back & 1 == 0 { c.t.boxes[p].scroll_w = fmax(c.t.boxes[p].scroll_w,right - bd.l) }
         if back & 2 == 0 { c.t.boxes[p].scroll_h = fmax(c.t.boxes[p].scroll_h,bottom - bd.t) }
-        c.before[p].x = fmax(c.before[p].x,bd.l - low_x)
-        c.before[p].y = fmax(c.before[p].y,bd.t - low_y)
+        c.before[p] = base.Edges {
+            t:fmax(c.before[p].t,bd.t - low_y),r:fmax(c.before[p].r,right - bd.l)
+            b:fmax(c.before[p].b,bottom - bd.t),l:fmax(c.before[p].l,bd.l - low_x)
+        }
     }
 }
 

@@ -115,7 +115,7 @@ priv fn same_reach(t:Tree, s:css.Styles, b:u32, next:u32) -> bool {
     let p = x.origin
     if p == NONE || (p == 0 && s.pool[x.style].position is .Fixed) { return true }
     // What begins before the edge counts where content scrolls the other way.
-    let at = p
+    let at = b
     while at != NONE {
         if t.boxes[at].scroll_back != 0 { return false }
         at = t.boxes[at].origin
