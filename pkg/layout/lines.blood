@@ -68,6 +68,17 @@ priv fn Ctx.edge_r(c: Ctx, b: u32) -> f32 {
     x.margin.r + x.border.r + x.padding.r
 }
 
+/// What the boxes that end right after item `i` add to its line. Room for a cloned one's edge is set aside already.
+priv fn Ctx.end_edges(c: Ctx, i: u32, q: Ifc) -> f32 {
+    let edges: f32 = 0.0
+    for j in i + 1..q.to {
+        let it = c.items[j]
+        if !(it.k is .Close) { break }
+        if !c.st(it.box).clone { edges += c.edge_r(it.box) }
+    }
+    edges
+}
+
 /// Is there anything between `p` and the next block, the next forced break or the end that makes a
 /// line box?
 priv fn Ctx.has_content(c: Ctx, p: Pos, q: Ifc) -> bool {
@@ -632,7 +643,7 @@ priv fn Ctx.fill_line(
                     out.narrow = true
                     return out
                 }
-                if used - trail > avail + EPS && has_op && op != p && op != p0 && wraps_in(c,it.box) {
+                if has_op && op != p && op != p0 && used - trail + c.end_edges(p.i,q) > avail + EPS {
                     out.end = op
                     out.last = false
                     out.hyphen = op_hyphen
@@ -688,14 +699,18 @@ priv fn Ctx.fill_line(
                         }
                     }
                     // The word fits, but not with the right edges of the boxes that end with it, like the padding of inline
-                    // code. Where a word may break anywhere, it does then.
-                    if splits && s + 1 == it.s1 && sg.sp == 0.0 && used + w <= avail + EPS {
-                        let edges: f32 = 0.0
-                        for j in p.i + 1..q.to {
-                            if !(c.items[j].k is .Close) { break }
-                            edges += c.edge_r(c.items[j].box)
-                        }
+                    // code. Where a word may break anywhere, it does then. One that a line can end after has to go to the
+                    // next line here, before that place replaces the one in front of it.
+                    let ends = sg.brk != 0 && has_op && op != p0
+                    if s + 1 == it.s1 && sg.sp == 0.0 && (ends || splits && used + w <= avail + EPS) {
+                        let edges = c.end_edges(p.i,q)
                         if edges > 0.0 && used + w + edges > avail + EPS {
+                            if ends {
+                                out.end = op
+                                out.last = false
+                                out.hyphen = op_hyphen
+                                return out
+                            }
                             if !any && (l > xl || r < xr) && moves {
                                 out.narrow = true
                                 return out
@@ -752,6 +767,8 @@ priv fn Ctx.fill_line(
             }
             .Atom => {
                 let w = c.atom(it.box, k)
+                // The line can't end between it and the right edges of the boxes that end with it.
+                let whole = w + c.end_edges(p.i,q)
                 // The initial interval covers only the strut. A tall atomic
                 // inline may also intersect floats that start lower down.
                 if !f.floats.is_empty() {
@@ -761,7 +778,7 @@ priv fn Ctx.fill_line(
                         let span = f.line_interval(y,y+tall,xl,xr)
                         let a = fmax(l,span.0)
                         let z = fmin(r,span.1)
-                        if !any || used + w <= z - a - dent + EPS {
+                        if !any || used + whole <= z - a - dent + EPS {
                             l = a
                             r = z
                             avail = r - l - dent
@@ -773,7 +790,7 @@ priv fn Ctx.fill_line(
                         }
                     }
                 }
-                if used + w > avail + EPS {
+                if used + whole > avail + EPS {
                     if has_op && op != p0 {
                         out.end = op
                         out.last = false

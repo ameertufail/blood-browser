@@ -1,0 +1,103 @@
+namespace layout
+
+/// The line that each thing in `kids` stands on, in a block `width` wide with the style `more`: `i` is an inline-block
+/// of 50, `h` the text "x-", `s` the text "x " and `o` the text "xxxx", `f` a float of 30. A space and `w`, a `<wbr>`, have
+/// no number. Inline boxes end at `>` and begin at `<` with a padding of 10 at the sides, at `{` with that and
+/// `nowrap`, at `^` with that and cloned on every line, at `(` with only `nowrap`, at `[` and `/` with a right margin
+/// of -10 and -20.
+priv fn lines_of(kids: str, width: u32, more: str) -> str {
+    let d = dom.Document.new()
+    let h = d.create_element("html")
+    let root = d.create_element("div")
+    d.set_attr(root,base.atom.STYLE,"width:${width}px;font-size:16px;line-height:20px;$more")
+    d.append(d.root,h)
+    d.append(h,root)
+    let up: Vec<base.NodeId> = [root]
+    let seen: Vec<base.NodeId> = []
+    let bytes: [u8] = kids
+    for k in bytes {
+        let at = up[up.len() - 1]
+        let text = match k { 'h' => "x-", 's' => "x ", 'o' => "xxxx", ' ' => " ", _ => "" }
+        let look = match k {
+            '<' => "padding:0 10px"
+            '{' => "padding:0 10px;white-space:nowrap"
+            '^' => "padding:0 10px;-webkit-box-decoration-break:clone"
+            '(' => "white-space:nowrap"
+            '[' => "margin-right:-10px"
+            '/' => "margin-right:-20px"
+            'i' => "display:inline-block;width:50px;height:10px"
+            'f' => "float:left;width:30px;height:20px"
+            _ => ""
+        }
+        if k == '>' {
+            up.truncate(up.len() - 1)
+            continue
+        }
+        if k == ' ' {
+            let t = d.create_text(text)
+            d.append(at,t)
+            continue
+        }
+        let n = d.create_element(if k == 'w' { "wbr" } else { "span" })
+        d.set_attr(n,base.atom.STYLE,look)
+        d.append(at,n)
+        match k {
+            'w' | 'f' => {}
+            'i' => seen.push(n)
+            'h' | 's' | 'o' => {
+                let t = d.create_text(text)
+                d.append(n,t)
+                seen.push(n)
+            }
+            _ => up.push(n)
+        }
+    }
+    let db = fonts.FontDb.new()
+    let e = css.Engine.new(css.Media {})
+    let s = e.style_all(mut d)
+    let t = run(d,s,mut db,Map.new(),Options { viewport:base.Size { w:400.0,h:300.0 } })
+    let top = rect(t,root.ix).y
+    let out = ""
+    for n in seen {
+        let line = ((rect(t,n.ix).y - top) / 20.0).floor().to_u32()
+        out.push("$line")
+    }
+    out
+}
+
+test "a link goes to the next line with its picture when only its right edge doesn't fit, as in Chrome" {
+    for x in [
+        ("<i><i><i><i>",200u32,"0011"), ("<i><i><i><i>",210,"0001"), ("<i><i><i>",200,"001"), ("<i><i><i><i>",120,"0123")
+        ("{i>{i>{i>{i>",200,"0011"), ("<(i>><(i>><(i>><(i>>",200,"0011"), ("^i>^i>^i>^i>",200,"0011"), ("i {i>",115,"01")
+        ("i<i>i",60,"012"), ("<i>i",60,"01")
+    ] {
+        assert lines_of(x.0,x.1,"") == x.2
+    }
+    assert lines_of("<i><i><i><i>",200,"direction:rtl") == "0011"
+    assert lines_of("<i><i><i><i>",200,"white-space:nowrap") == "0000"
+}
+
+test "a negative right margin makes room for what the link around a picture ends with" {
+    assert lines_of("[<i>>[<i>>[<i>>[<i>>",185,"") == "0001"
+    assert lines_of("[<i>>[<i>>[<i>>",185,"") == "000"
+    assert lines_of("[<i>>[<i>>[<i>>[<i>>",175,"") == "0011"
+    assert lines_of("/i>/i>/i>/i>",125,"") == "0000"
+}
+
+test "the right edge after text that a line can end after counts, but not after a space or a wbr" {
+    assert lines_of("<h><h><h><h>",95,"") == "0011"
+    assert lines_of("<h><h><h><h>",102,"") == "0001"
+    assert lines_of("<s><s><s><s>",88,"") == "0001"
+    assert lines_of("<i ><i ><i ><i >",140,"") == "0011"
+    assert lines_of("<iw><iw><iw><iw>",135,"") == "0011"
+}
+
+test "a link that fits beside a float without its right edge only goes below it" {
+    assert lines_of("f<i>",95,"") == "1"
+    assert lines_of("f<i>",105,"") == "0"
+}
+
+test "room for a cloned right edge is not taken twice from text that may break anywhere" {
+    // The word is 32 wide and its edges are 20.
+    assert lines_of("^o> ^o>",55,"overflow-wrap:anywhere") == "01"
+}
