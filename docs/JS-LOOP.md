@@ -83,7 +83,7 @@ instruction of that activation was handed back before. `tests/smoke/smoke.mjs --
 with three quarters of the usual stack.
 
 `delete` is in shape.blood: the second object that loses the same property of the same shape shares a shape with the
-ones after it (`shape_without`). Each had a shape and table of its own, and those are never freed.
+ones after it (`shape_without`). Each had a shape and table of its own, which only a full collection frees.
 
 With the baseline compiler enabled, calls, returns and back edges ask
 `heat_event` and `tier_check` whether to return to the driver. When disabled
@@ -92,7 +92,7 @@ these checks are constant false. See [the tier contract](JS-TIERS.md).
 ## Making things
 
 `closure`, `push_new` and `plain_array` remember what came out last time: for a function the shape and name of its
-closures and the prototype and shape of its objects (`births`), for a realm the shape of an array. Shapes are never freed
-and keep their prototype alive. Releasing an evaluated unit clears both birth words before the number is reused. `push_new` is the whole of
+closures and the prototype and shape of its objects (`births`), for a realm the shape of an array. A shape
+stays as long as its prototype; when they go, `forget_shapes` clears the words of the objects. Releasing an evaluated unit clears both birth words before the number is reused. `push_new` is the whole of
 `new f(...)` for ordinary functions and classes without fields: it runs no script, collects nothing, and has changed
 nothing when it returns false. `push_frame` tries it before the general constructor path.

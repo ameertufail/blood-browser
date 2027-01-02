@@ -112,13 +112,13 @@ What compiled code embeds, and why it stays true across collections:
 
 | Constant | Kept valid by |
 |---|---|
-| shape numbers, slot offsets | shapes are only appended, never renumbered; the fields used never change for a shape that is not a dictionary |
+| shape numbers, slot offsets | a full collection that frees a shape compiled code may name forgets the code first (`release_shapes`), so a number is used again only after that; the fields used never change for a shape that is not a dictionary |
 | holder and watched slot addresses of a site | the epoch in control word 14, which any change to a watched object raises; the receiver's shape keeps the prototype chain marked |
 | a built-in that a call site compares its callee with | a tier row of them is a root until the code is forgotten |
 | numbers of cells in displacements | cells do not move, and RDX is the heap's address of this entry; a function that would name a cell from 2 GB on is not compiled (`Lower.word_at`) |
 | constants, unit names | rooted while the unit lives; the tier is invalidated before a released range can be reused |
 | intrinsics, lexical scope of a realm | roots, set once when the realm is made |
-| prototype and header of a constructor's instance | its root shape is never renewed and marks the prototype; the stub compares shape and prototype again |
+| prototype and header of a constructor's instance | its root shape is never renewed and stays as long as the prototype; when they go the code is forgotten; the stub compares shape and prototype again |
 | function numbers, bytecode positions, site ranges | stable for the lifetime of the unit; see Reusing evaluated bytecode below |
 | counter offsets | counters stay in front of the regions that move |
 
