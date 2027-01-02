@@ -120,6 +120,12 @@ priv struct Index {
     ids: Map<str, Vec<Ref>>
     classes: Map<str, Vec<Ref>>
     tags: Map<str, Vec<Ref>>
+    /// Subjects with an attribute but no id, class or tag: by its name, or by name and value (`value_key`).
+    attrs: Map<str, Vec<Ref>>
+    values: Map<u64, Vec<Ref>>
+    /// `bit` of every name in `attrs`, and of every name in `values`.
+    attr_bits: u64 = 0
+    value_bits: u64 = 0
     other: Vec<Ref> = []
 }
 // Keep filters out of the hit list: it is sorted and copied for sharing.
@@ -144,7 +150,7 @@ priv fn bucket_match(sel: Selector, c: Compound) -> bool {
     if !c.classes.is_empty() { return c.classes.len() == 1 && c.tag == "" }
     true
 }
-priv fn empty_index() -> Index { Index { ids: Map.new(), classes: Map.new(), tags: Map.new() } }
+priv fn empty_index() -> Index { Index { ids: Map.new(), classes: Map.new(), tags: Map.new(), attrs: Map.new(), values: Map.new() } }
 /// Only the immutable built-in sheet can enter this cache. Never retain
 /// author rules, shadow sheets, script registrations or a document index.
 pub struct UaCache { priv sheet: Vec<Sheet> = [] }
@@ -362,6 +368,43 @@ priv fn index_named(mut m:Map<str,Vec<Ref>>, move name:str, r:Ref) {
     slots[i].push(r)
 }
 
+/// `[name=value]` with exactly this value, so that the value can be looked up.
+priv fn exact_value(a:Attribute) -> bool { a.op == '=' && !a.fold }
+
+/// The attribute to index a compound by, best one with an exact value. Not one that several attributes of an
+/// element can be meant by: a name with capitals, or in any namespace.
+priv fn key_attr(c:Compound) -> Option<u64> {
+    let found:Option<u64> = .None
+    for i in 0..c.attrs.len() {
+        let a = c.attrs[i]
+        if a.any_ns || a.written != "" { continue }
+        if exact_value(a) { return .Some(i) }
+        if found.is_none() { found = .Some(i) }
+    }
+    found
+}
+
+/// A number for an attribute with this value, `name` being the `hash_lower` of its name. Others can have the
+/// same one, so the rules found by it are still matched. Never as small as an atom.
+priv fn value_key(name:u32, value:str) -> u64 {
+    let p = Print { a:name.to_u64() }
+    press_text(mut p,value)
+    p.a | 1u64 << 63
+}
+
+priv fn index_attr(mut ix:Index, a:Attribute, r:Ref) {
+    if exact_value(a) {
+        ix.value_bits |= bit(a.name)
+        let i = ix.values.ensure_default(value_key(hash_lower(a.name),a.val))
+        let slots = ix.values.values_view_mut()
+        if slots[i].is_empty() { slots[i].reserve(1) }
+        slots[i].push(r)
+    } else {
+        ix.attr_bits |= bit(a.name)
+        index_named(mut ix.attrs, a.name.clone(), r)
+    }
+}
+
 /// How far a change of what `sel` looks at can be seen.
 priv fn reach_of(mut e:Engine, sel:Selector) {
     e.reads_forms = e.reads_forms || reads_forms(sel)
@@ -435,6 +478,7 @@ priv fn index_rule(mut e: Engine, rule: Rule, origin: u8, sheet_idx: u32, rule_i
             e.index.tags.push_entry(c.tag.clone(), r)
             if c.foreign_tag != "" { e.index.tags.push_entry(c.foreign_tag.clone(), r) }
         }
+        else if key_attr(c) is .Some(i) { index_attr(mut e.index, c.attrs[i], r) }
         else { e.index.other.push(r) }
     }
 }
