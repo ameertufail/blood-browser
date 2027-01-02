@@ -7,7 +7,7 @@ pub struct LegacyIndex {
     /// As `encoding_name` gives it.
     pub name: str
     bmp: Vec<u16>
-    other: Map<u32,u32> = Map.new()
+    other: base.IdIndex = base.IdIndex {}
     katakana: Vec<u32> = []
 }
 
