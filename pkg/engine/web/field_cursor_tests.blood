@@ -171,3 +171,17 @@ test "selection: bulk textarea removal clamps once even with a shadow tree" {
     ])?
     }
 }
+
+test "selection: equivalent textarea line endings keep the direction" {
+    provide { jsjit.RunGenerated.Off } {
+    let cases = [
+        ("<textarea>a\nb</textarea>", "back(e, 1, 3); e.firstChild.data = 'a\\r\\nb'", "1,3,backward"),
+        ("<textarea></textarea>", "e.append('ab\\r'); back(e, 1, 3); e.append('\\n')", "1,3,backward"),
+        ("<textarea></textarea>", "e.append('ab\\r', document.createComment('x'), '\\n'); back(e, 1, 3); e.lastChild.remove()", "1,3,backward"),
+        ("<textarea></textarea>", "e.append('ab\\r', '\\nb'); back(e, 1, 3); e.lastChild.data = 'b'", "1,3,backward"),
+        ("<textarea>a\nb</textarea>", "back(e, 1, 3); e.firstChild.data = 'a\\r\\nc'", "1,3,none"),
+    ]
+    cursor_cases(cases)?
+    cursor_cases(cases, true)?
+    }
+}
