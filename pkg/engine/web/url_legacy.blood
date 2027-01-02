@@ -81,8 +81,14 @@ priv fn form_to_frame(mut h: Host, old: u32, move req: net.Request) {
 }
 
 /// Encode before resolving so relative references can inherit a base query.
-priv fn legacy_query(mut h: Host, from: str, raw: str, label: str) -> str {
-    let url = raw.clone()
+priv fn legacy_query(mut h: Host, from: str, input: str, label: str) -> str {
+    // Trim the whole reference before encoding can hide trailing C0 bytes or spaces.
+    let bytes = std.bytes.of_str(input)
+    let start: u64 = 0
+    let end = bytes.len()
+    while start < end && bytes[start] <= ' ' { start += 1 }
+    while end > start && bytes[end - 1] <= ' ' { end -= 1 }
+    let raw: view str = input[start..end]
     let hash = raw.find("#") ?? raw.len()
     let q = raw.find("?") ?? hash
     if q < hash {
@@ -90,8 +96,8 @@ priv fn legacy_query(mut h: Host, from: str, raw: str, label: str) -> str {
         if index != NO_SLOT && (try std.url.resolve(from,raw)) is .Ok(parsed) && parsed.scheme is "https" | "http" | "file" | "ftp" {
             let query = base.own(raw[q+1..hash]).replace("\n","").replace("\r","").replace("\t","")
             let encoded = legacy_encode(h.network.encodings[index],query,false)
-            url = "${raw[..q]}?$encoded${raw[hash..]}"
+            return "${raw[..q]}?$encoded${raw[hash..]}"
         }
     }
-    url
+    base.own(raw)
 }
