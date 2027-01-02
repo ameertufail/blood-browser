@@ -638,3 +638,88 @@ test "a spanning definite height widens flexible rows but auto height ignores it
         assert rect(t,b).y == want
     }
 }
+
+test "sticky percentage margins use the grid area width" {
+    let p = page()
+    let root = add(mut p,0,style(.Block))
+    let scroller = sized(600.0,100.0)
+    scroller.overflow_y = .Auto
+    let port = add(mut p,root,move scroller)
+    let spec = grid_spec([.Size(px(300.0))])
+    spec.auto_rows = [.Size(px(300.0))]
+    let grid = grid_box(move spec)
+    grid.width = px(600.0)
+    grid.height = px(300.0)
+    let parent = add(mut p,port,move grid)
+    let s = sized(50.0,50.0)
+    s.position = .Sticky
+    s.inset[0] = .Len(.Px(0.0))
+    s.margin[2] = .Len(.Pct(10.0))
+    let target = add(mut p,parent,move s)
+    let _ = add(mut p,port,sized(100.0,300.0))
+    let t = solve(p)
+    assert t.boxes[t.of_node[target]].margin.b == 30.0
+    t.scroll_to(t.of_node[port],0.0,220.0)
+    assert rect(t,target).y == 0.0
+    t.scroll_to(t.of_node[port],0.0,221.0)
+    assert rect(t,target).y == -1.0
+}
+
+test "sticky travel ends at the grid area on both axes" {
+    for offset in [false,true] {
+        let p = page()
+        let root = add(mut p,0,style(.Block))
+        let scroller = sized(100.0,100.0)
+        scroller.overflow_x = .Auto
+        scroller.overflow_y = .Auto
+        let port = add(mut p,root,move scroller)
+        let spec = grid_spec([.Size(px(280.0))])
+        spec.auto_rows = [.Size(px(280.0))]
+        if offset {
+            spec.columns.tracks = [.Size(px(10.0)),.Size(px(280.0))]
+            spec.rows.tracks = [.Size(px(15.0)),.Size(px(280.0))]
+        }
+        let grid = grid_box(move spec)
+        let size:f32 = if offset { 340.0 } else { 300.0 }
+        grid.width = px(size)
+        grid.height = px(size)
+        let parent = add(mut p,port,move grid)
+        let s = sized(50.0,50.0)
+        if offset {
+            s.grid_column = (.Line(2),.Auto)
+            s.grid_row = (.Line(2),.Auto)
+        }
+        s.position = .Sticky
+        s.inset[0] = .Len(.Px(0.0))
+        s.inset[3] = .Len(.Px(0.0))
+        s.margin[1] = .Len(.Px(-20.0))
+        s.margin[2] = .Len(.Px(-20.0))
+        let target = add(mut p,parent,move s)
+        let reverse = NONE
+        if offset {
+            // The opposite insets cannot pull this item before the area's start.
+            let end = sized(50.0,50.0)
+            end.grid_column = (.Line(2),.Auto)
+            end.grid_row = (.Line(2),.Auto)
+            end.align_self = .End
+            end.justify_self = .End
+            end.position = .Sticky
+            end.inset[1] = .Len(.Px(60.0))
+            end.inset[2] = .Len(.Px(60.0))
+            reverse = add(mut p,parent,move end)
+        }
+        let _ = add(mut p,port,sized(600.0,300.0))
+        let t = solve(p)
+        if offset {
+            assert rect(t,reverse).x == 20.0
+            assert rect(t,reverse).y == 20.0
+        }
+        let start:f32 = if offset { 20.0 } else { 0.0 }
+        for delta in [0.0f32,250.0,251.0,270.0,0.0] {
+            t.scroll_to(t.of_node[port],start + delta,start + delta)
+            let r = rect(t,target)
+            assert r.y == fmin(0.0,250.0 - delta)
+            assert r.x == r.y
+        }
+    }
+}

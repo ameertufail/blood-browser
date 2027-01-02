@@ -142,7 +142,7 @@ priv fn settle(mut rt: js.Runtime) needs { jsjit.RunGenerated } {
 priv fn unheard(rt: js.Runtime) -> bool {
     let h: view Host = rt.host
     for s in h.cssom.scrolled { if s.0 == h.at { return false } }
-    if motion_active(h) || watched(h) || !h.slots.performance_observer.at.is_empty() || smooth_due(h) || fonts_due(rt) { return false }
+    if motion_active(h) || watched(h) || h.slots.performance_observer.at.len() != 0 || smooth_due(h) || fonts_due(rt) { return false }
     let .Some(f) = h.cssom.frames.get_view(h.at) else { return true }
     f.size == h.view.size && f.media == h.view.css.media
 }
@@ -154,7 +154,7 @@ pub fn run_frame(mut rt: js.Runtime, handles: [u32], stamp: f64) needs { jsjit.R
     let focus = input_focused(rt.host)
     if !rt.host.platform.realm.timing.painted {
         if rt.host.platform.realm.timing.paint_at == 0.0 && has_content(rt.host.doc, rt.host.doc.root) { rt.host.platform.realm.timing.paint_at = elapsed_ms(rt.host) }
-        if !rt.host.slots.performance_observer.at.is_empty() { paint_entries(mut rt) }
+        if rt.host.slots.performance_observer.at.len() != 0 { paint_entries(mut rt) }
     }
     if rt.host.platform.realm.timing.largest_wanted { largest_entry(mut rt) }
     flush_autofocus(mut rt)
@@ -267,4 +267,61 @@ priv fn watchers_of(h: Host, kind: WatchKind) -> Vec<Handle> {
     let out: Vec<Handle> = []
     for w in h.cssom.watchers { if w.doc == h.at && w.kind == kind { out.push(w.handle) } }
     out
+}
+
+/// A screenshot is a rendering opportunity, not just a synchronous layout
+/// read. A callback can prepare an element at zero opacity and request
+/// the next frame to start its transition. Use the ordinary scheduler so
+/// callbacks, microtasks and animation sampling see real frame timestamps.
+/// Never finish animations, advance virtual time or drain a repeating RAF.
+pub fn Page.prepare_capture(mut p: Page) needs { jsjit.RunGenerated } {
+    if p.host.scheduler.virtual_ns != 0 || !p.host.o.scripts || p.host.unsettled ||
+        p.host.view.scripts.realm == NO_SLOT || p.host.view.gone { return }
+    let doc = p.host.at
+    let period = p.host.o.frame_ns
+    // Bound the turns we START, not the execution of a turn. In
+    // particular, a frame is one task (callbacks plus checkpoints).
+    // Interrupting it at the capture cutoff would stop page scripts.
+    // Keep execute's normal per-script/guest caps and any live outer
+    // deadline. A completed wait can leave an expired deadline here.
+    let start = now()
+    let previous = p.host.deadline
+    p.host.deadline = if previous > start { std.num.min(previous,p.action_deadline) } else { p.action_deadline }
+    defer { p.host.deadline = previous }
+    let limit = std.num.min(p.host.deadline, start + 3 * period)
+    // Take the requested update and, if queued, its follow-up. Don't
+    // wait for a distant animation edge or an unrelated timer.
+    for _ in 0..2 {
+        if now() >= limit { return }
+        let before = p.host.scheduler.ticks.lookup(doc)
+        let edge = std.num.min(limit, now() + period)
+        while p.host.scheduler.ticks.lookup(doc) == before {
+            if p.host.at != doc || p.host.unsettled || now() >= limit { return }
+            if !capture_pending(p.host, edge) { return }
+            // Don't pump navigation, parser or network handlers here.
+            // They can run several turns without returning to the gate.
+            let wake = next_task(mut p, limit, limit)
+            let t = now()
+            if t >= limit { return }
+            if wake > t && move p.host.io.next(wake - t) is .Some(ev) {
+                p.host.backlog.push(move ev)
+            }
+        }
+        // A frame can post work back to the event loop. Give tasks
+        // already queued their turn without waiting for future work.
+        let cutoff = now()
+        if cutoff >= limit { return }
+        for _job in 0..32 {
+            if p.host.at != doc || p.host.unsettled || now() >= limit { return }
+            if next_task(mut p, cutoff, limit) != 0 { break }
+        }
+    }
+}
+
+priv fn capture_pending(h: Host, edge: u64) -> bool {
+    for a in h.scheduler.alarms {
+        if a.doc == h.at && a.kind is .Animation && a.at <= edge &&
+            (a.handle != FRAME_ONLY || motion_active(h)) { return true }
+    }
+    false
 }

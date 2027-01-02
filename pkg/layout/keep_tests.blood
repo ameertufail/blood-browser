@@ -165,3 +165,25 @@ priv fn shift_spacer(mut d:dom.Document, spacer:base.NodeId) needs { std.test.As
     assert t.try_restyle(d,s,mut db,Map.new(),o,[])
     assert t.same_result(run(d,s,mut db,Map.new(),o))
 }
+
+test "continued layout retains and updates sticky grid areas" {
+    let d = dom.Document.new()
+    let (root,all) = paragraphs(mut d,200)
+    d.set_attr(root,base.atom.CLASS,"root")
+    let e = css.Engine.new(css.Media {})
+    e.set_sheets([css.parse_sheet(".root>div:nth-child(21){display:grid;grid-auto-rows:80px} .root>div:nth-child(21)>p{position:sticky;top:0;height:30px}","")])
+    let db = fonts.FontDb.new()
+    let o = Options { viewport:base.Size { w:400.0,h:300.0 },retain:true }
+    d.log_mutations = true
+    let s = e.style_all(mut d)
+    let t = run(d,s,mut db,Map.new(),o)
+    assert t.pins.len() == 5
+    for i in [3u64,100] {
+        d.changes.clear()
+        d.set_attr(all[i],base.atom.STYLE,if i == 3 { "height:53px" } else { "grid-row:span 2" })
+        e.restyle(mut d,mut s)
+        assert t.try_restyle(d,s,mut db,Map.new(),o,[])
+        assert t.same_result(run(d,s,mut db,Map.new(),o))
+        assert t.pins[0].area is .Some(r) && r.h == (if i == 3 { 80.0 } else { 160.0 })
+    }
+}

@@ -117,6 +117,9 @@ pub struct Pin {
     pub x:f32
     pub y:f32
     pub inset:base.Edges
+    pub margin:base.Edges = base.Edges { t:0.0,r:0.0,b:0.0,l:0.0 }
+    /// Physical grid area in the grid container's border-box coordinates.
+    pub area:Option<base.Rect> = .None
     pub fixed:bool
 }
 
@@ -151,10 +154,10 @@ pub struct Tree {
     pub lines: Vec<Line>
     pub frags: Vec<Frag>
     /// Replaced boxes supplied by CSS content, mapped to the item in their style.
-    pub generated: Map<u32,u32> = Map.new()
+    pub generated: base.IdIndex = base.IdIndex {}
     /// Byte offset of the ellipsis within its fragment. Keep the original
     /// text ranges intact for DOM geometry, selection and later reflow.
-    pub elisions: Map<u32,u32> = Map.new()
+    pub elisions: base.IdIndex = base.IdIndex {}
     pub runs: Vec<fonts.Run>
     pub text: std.bytes.Bytes
     /// Starts of visible control substitutions in text, by UTF-8 byte.
@@ -291,10 +294,20 @@ pub fn Tree.repin(mut t:Tree, viewport:base.Point) {
         let pw = if p == a { t.boxes[p].scroll_w } else { parent.w - bd.l - bd.r }
         let ph = if p == a { t.boxes[p].scroll_h } else { parent.h - bd.t - bd.b }
         let start = if p == a && t.boxes[p].scrolls_left { parent.w - bd.r - pw } else { bd.l }
-        let min_x = start + pad.l - x
-        let min_y = bd.t + pad.t - y
-        let max_x = start + pw - pad.r - width - x
-        let max_y = bd.t + ph - pad.b - height - y
+        // Insets constrain the border box at the scrollport. At the
+        // containing block, keep the margin box inside. The zero bounds
+        // below never push an already overflowing box out of its rest position.
+        let m = pin.margin
+        let min_x = start + pad.l + m.l - x
+        let min_y = bd.t + pad.t + m.t - y
+        let max_x = start + pw - pad.r - width - m.r - x
+        let max_y = bd.t + ph - pad.b - height - m.b - y
+        if pin.area is .Some(area) {
+            min_x = area.x + m.l - x
+            min_y = area.y + m.t - y
+            max_x = area.right() - width - m.r - x
+            max_y = area.bottom() - height - m.b - y
+        }
         let dx = within(nx - natural_x,(fmin(min_x,0.0),fmax(max_x,0.0)))
         let dy = within(ny - natural_y,(fmin(min_y,0.0),fmax(max_y,0.0)))
         t.boxes[n].x = pin.x + dx

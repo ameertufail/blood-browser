@@ -1,0 +1,162 @@
+namespace layout
+
+test "a name that no line has stands for the implicit lines, also in a grid without a template" {
+    let d = dom.Document.new()
+    let h = d.create_element("html")
+    let box = d.create_element("div")
+    let a = d.create_element("p")
+    let b = d.create_element("p")
+    d.append(d.root,h)
+    d.append(h,box)
+    d.append(box,a)
+    d.append(box,b)
+    let db = fonts.FontDb.new()
+    let e = css.Engine.new(css.Media {})
+    // Chrome's places of the first item and of the second.
+    let cases:Vec<(str,str,str,(f32,f32,f32),(f32,f32,f32))> = [
+        ("","grid-area:x","grid-area:x",(200.0,0.0,200.0),(200.0,0.0,200.0)), ("","grid-column:x","",(200.0,0.0,200.0),(0.0,5.0,200.0))
+        ("","grid-row:x","",(0.0,9.0,400.0),(0.0,0.0,400.0)), ("","grid-column:x/y","grid-row:1",(200.0,0.0,200.0),(0.0,0.0,200.0))
+        ("grid-template-columns:100px 100px;grid-auto-columns:40px","grid-row:1;grid-column:y -1 / span x","grid-row:1;grid-column:span x / y",(0.0,0.0,280.0),(0.0,0.0,280.0))
+        // Spans skip implicit lines on the starting side, but count named explicit edges.
+        ("grid-auto-columns:40px","grid-row:1;grid-column:y -2 / span x","grid-row:1;grid-column:span x / y 2",(0.0,0.0,120.0),(40.0,0.0,120.0))
+        ("grid-template-columns:100px 100px;grid-auto-columns:40px","grid-row:1;grid-column:y -2 / span x","grid-row:1;grid-column:span x / y 2",(0.0,0.0,320.0),(40.0,0.0,320.0))
+        ("grid-template-columns:[x] 100px 100px [x];grid-auto-columns:40px","grid-row:1;grid-column:y -2 / span x","grid-row:1;grid-column:span x / y 2",(0.0,0.0,80.0),(280.0,0.0,80.0))
+        // Counted back from the start, such a line is before the grid and adds tracks there.
+        ("","grid-row:1;grid-column-start:x -1","grid-row:1;grid-column:1",(0.0,0.0,200.0),(200.0,0.0,200.0))
+        ("","grid-column:1;grid-row-start:x -1","grid-column:1;grid-row:1",(0.0,0.0,400.0),(0.0,5.0,400.0))
+        ("grid-template-areas:'a b'","grid-area:b","grid-area:a",(200.0,0.0,200.0),(0.0,0.0,200.0))
+        ("grid-template-columns:100px;grid-auto-columns:40px","grid-column-end:x -1;grid-row:1","grid-column:1;grid-row:1",(0.0,0.0,40.0),(80.0,0.0,100.0))
+        ("grid-template-columns:100px;grid-auto-columns:20px 40px","grid-column-end:x -2;grid-row:1","grid-column:x -1 / 1;grid-row:1",(0.0,0.0,40.0),(60.0,0.0,40.0))
+        ("grid-template-rows:100px;grid-auto-rows:20px 40px","grid-row-end:x -2;grid-column:1","grid-row:x -1 / 1;grid-column:1",(0.0,0.0,400.0),(0.0,60.0,400.0))
+    ]
+    for c in cases {
+        d.set_attr(box,base.atom.STYLE,"display:grid;width:400px;${c.0}")
+        d.set_attr(a,base.atom.STYLE,"margin:0;height:5px;${c.1}")
+        d.set_attr(b,base.atom.STYLE,"margin:0;height:9px;${c.2}")
+        let s = e.style_all(mut d)
+        let t = run(d,s,mut db,Map.new(),Options { viewport:base.Size { w:400.0,h:300.0 } })
+        let p = rect(t,a.ix)
+        let q = rect(t,b.ix)
+        assert (p.x,p.y,p.w) == c.3
+        assert (q.x,q.y,q.w) == c.4
+    }
+}
+
+test "negative named endpoints preserve leading tracks on both grid axes" {
+    let d = dom.Document.new()
+    let h = d.create_element("html")
+    let box = d.create_element("div")
+    let a = d.create_element("p")
+    let b = d.create_element("p")
+    let c = d.create_element("p")
+    d.append(d.root,h)
+    d.append(h,box)
+    d.append(box,a)
+    d.append(box,b)
+    d.append(box,c)
+    let db = fonts.FontDb.new()
+    let e = css.Engine.new(css.Media {})
+    d.set_attr(box,base.atom.STYLE,"display:grid;width:300px")
+    d.set_attr(a,base.atom.STYLE,"margin:0;height:5px;grid-column-end:x -1;grid-row-end:x -1")
+    d.set_attr(b,base.atom.STYLE,"margin:0;height:7px;grid-column:x -1 / 1;grid-row:x -1 / 1")
+    d.set_attr(c,base.atom.STYLE,"margin:0;height:9px;grid-column:1;grid-row:1")
+    let s = e.style_all(mut d)
+    let t = run(d,s,mut db,Map.new(),Options { viewport:base.Size { w:400.0,h:300.0 } })
+    let p = rect(t,a.ix)
+    let q = rect(t,b.ix)
+    let r = rect(t,c.ix)
+    assert (p.x,p.y,p.w) == (0.0,0.0,100.0)
+    assert (q.x,q.y,q.w) == (100.0,5.0,100.0)
+    assert (r.x,r.y,r.w) == (200.0,12.0,100.0)
+}
+
+test "subgrid clips negative named endpoints to the inherited columns" {
+    let d = dom.Document.new()
+    let h = d.create_element("html")
+    let box = d.create_element("div")
+    let sub = d.create_element("div")
+    let a = d.create_element("p")
+    let b = d.create_element("p")
+    d.append(d.root,h)
+    d.append(h,box)
+    d.append(box,sub)
+    d.append(sub,a)
+    d.append(sub,b)
+    let db = fonts.FontDb.new()
+    let e = css.Engine.new(css.Media {})
+    d.set_attr(box,base.atom.STYLE,"display:grid;width:300px;grid-template-columns:80px 100px 120px")
+    d.set_attr(sub,base.atom.STYLE,"display:grid;grid-column:1 / 4;grid-template-columns:subgrid")
+    d.set_attr(a,base.atom.STYLE,"margin:0;height:5px;grid-column:x -1 / 2;grid-row:1")
+    d.set_attr(b,base.atom.STYLE,"margin:0;height:7px;grid-column-end:x -1;grid-row:2")
+    let s = e.style_all(mut d)
+    let t = run(d,s,mut db,Map.new(),Options { viewport:base.Size { w:400.0,h:300.0 } })
+    let p = rect(t,a.ix)
+    let q = rect(t,b.ix)
+    assert (p.x,p.w) == (0.0,80.0)
+    assert (q.x,q.w) == (0.0,80.0)
+}
+
+test "subgrid clips an auto-placed span after accounting for a leading implicit column" {
+    let d = dom.Document.new()
+    let h = d.create_element("html")
+    let box = d.create_element("div")
+    let sub = d.create_element("div")
+    let a = d.create_element("p")
+    let b = d.create_element("p")
+    d.append(d.root,h)
+    d.append(h,box)
+    d.append(box,sub)
+    d.append(sub,a)
+    d.append(sub,b)
+    let db = fonts.FontDb.new()
+    let e = css.Engine.new(css.Media {})
+    d.set_attr(box,base.atom.STYLE,"display:grid;width:300px;grid-template-columns:80px 100px 120px")
+    d.set_attr(sub,base.atom.STYLE,"display:grid;grid-column:1 / 4;grid-template-columns:subgrid")
+    d.set_attr(b,base.atom.STYLE,"margin:0;height:5px;grid-row:1;grid-column:span 2")
+    // A start before the inherited grid in another row shifts auto-placement
+    // left by one column. Only the part inside the subgrid survives clipping.
+    let cases:Vec<(str,f32)> = [("x -1",80.0),("1",180.0)]
+    for c in cases {
+        d.set_attr(a,base.atom.STYLE,"margin:0;height:5px;grid-row:2;grid-column-start:${c.0}")
+        let s = e.style_all(mut d)
+        let t = run(d,s,mut db,Map.new(),Options { viewport:base.Size { w:400.0,h:300.0 } })
+        let q = rect(t,b.ix)
+        assert (q.x,q.w) == (0.0,c.1)
+    }
+}
+
+test "absolute grid lines keep the explicit origin and extent on both axes" {
+    let d = dom.Document.new()
+    let h = d.create_element("html")
+    let box = d.create_element("div")
+    let a = d.create_element("p")
+    let b = d.create_element("p")
+    let pos = d.create_element("p")
+    d.append(d.root,h)
+    d.append(h,box)
+    d.append(box,a)
+    d.append(box,b)
+    d.append(box,pos)
+    let db = fonts.FontDb.new()
+    let e = css.Engine.new(css.Media {})
+    d.set_attr(a,base.atom.STYLE,"margin:0;grid-column-start:x -1;grid-row-start:x -1")
+    d.set_attr(b,base.atom.STYLE,"margin:0;grid-column:2;grid-row:2")
+    let cases:Vec<(str,str,base.Rect)> = [
+        ("none","1 / 2",base.Rect { x:40.0,y:20.0,w:40.0,h:20.0 })
+        ("100px","1 / -1",base.Rect { x:40.0,y:20.0,w:100.0,h:100.0 })
+        ("[first] 100px [last]","first / last",base.Rect { x:40.0,y:20.0,w:100.0,h:100.0 })
+        ("100px","x -1 / 1",base.Rect { x:0.0,y:0.0,w:40.0,h:20.0 })
+        ("100px","-1 / span 1",base.Rect { x:140.0,y:120.0,w:40.0,h:20.0 })
+        ("100px","1 / 8",base.Rect { x:40.0,y:20.0,w:360.0,h:280.0 })
+        ("100px","-3 / 1",base.Rect { x:0.0,y:0.0,w:40.0,h:20.0 })
+        ("100px","1 / span x",base.Rect { x:40.0,y:20.0,w:140.0,h:120.0 })
+        ("100px","span x / -1",base.Rect { x:0.0,y:0.0,w:140.0,h:120.0 })
+    ]
+    for c in cases {
+        d.set_attr(box,base.atom.STYLE,"display:grid;position:relative;width:400px;height:300px;grid-template-columns:${c.0};grid-template-rows:${c.0};grid-auto-columns:40px;grid-auto-rows:20px")
+        d.set_attr(pos,base.atom.STYLE,"position:absolute;margin:0;inset:0;grid-column:${c.1};grid-row:${c.1}")
+        let s = e.style_all(mut d)
+        let t = run(d,s,mut db,Map.new(),Options { viewport:base.Size { w:400.0,h:300.0 } })
+        assert rect(t,pos.ix) == c.2
+    }
+}

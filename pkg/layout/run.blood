@@ -37,7 +37,7 @@ priv fn boxes_of(doc:dom.Document,parent:base.NodeId,styles:css.Styles,replaced:
         exprs:css.Styles { shapes:styles.shapes.clone(),of_node:[],pool:[],texts:[],pseudos:Map.new(),exprs:styles.exprs.clone(),strings:[],version:styles.version }
         quirks:doc.quirks is .Yes, quirky_lines:!(doc.quirks is .No), ifcs:Vec.with_capacity(hint / 4), items:Vec.with_capacity(hint)
         segs:Vec.with_capacity(hint), runs:Vec.with_capacity(hint / 2), cuts:Vec.with_capacity(hint), oof:[], sticky:[]
-        flex:[], grids:[], grid_of:Map.new(), pieces:[], ibs:[], line_stack:[], open:[], order:[]
+        flex:[], grids:[], grid_of:base.IdIndex {}, pieces:[], ibs:[], line_stack:[], open:[], order:[]
     }
     c.ls.reserve(std.num.min(styles.pool.len() + styles.texts.len(), hint))
     let root = c.add_box(LBox { kind:.Viewport, style:NONE, w:v.w,h:v.h },0,W_ROOT)
@@ -54,7 +54,7 @@ priv fn boxes_of(doc:dom.Document,parent:base.NodeId,styles:css.Styles,replaced:
         }
     }
     c.build(mut builder,doc,styles,replaced)
-    c.t.generated.for_each { b, item =>
+    c.t.generated.entries.for_each { b, item =>
         if o.generated.lookup((c.t.boxes[b].style,item)) is .Some(size) { c.w[b].nat = size }
     }
     for grid in c.grids {
@@ -394,7 +394,23 @@ priv fn stick(mut c:Ctx,b:u32) {
     let sides = base.Edges { t:inset(c,b,0,h),r:inset(c,b,1,w),b:inset(c,b,2,h),l:inset(c,b,3,w) }
     // Kept away from the padding of the region it scrolls in, too.
     if a != 0 && !c.has(a,W_VIEWPORT_OVERFLOW) { sides = base.Edges { t:sides.t + port.padding.t,r:sides.r + port.padding.r,b:sides.b + port.padding.b,l:sides.l + port.padding.l } }
-    c.t.pins.push(Pin { box:b,port:a,x:c.t.boxes[b].x,y:c.t.boxes[b].y,fixed:false,inset:sides })
+    // Layout resolved percentages against the actual containing width
+    // (e.g. a grid area). Don't count free space distributed to auto sides.
+    let margin = c.t.boxes[b].margin
+    if c.t.boxes[b].kind is .TableCell | .TableRow | .TableGroup | .TableColumn {
+        margin = base.Edges { t:0.0,r:0.0,b:0.0,l:0.0 }
+    } else {
+        if c.margin_auto(b,0) { margin.t = 0.0 }
+        if c.margin_auto(b,1) { margin.r = 0.0 }
+        if c.margin_auto(b,2) { margin.b = 0.0 }
+        if c.margin_auto(b,3) { margin.l = 0.0 }
+        // Atomic inlines have their own box kind and keep all four margins.
+        if c.t.boxes[b].kind is .Inline {
+            if c.tx(b).mode is .HorizontalTb { margin.t = 0.0; margin.b = 0.0 }
+            else { margin.l = 0.0; margin.r = 0.0 }
+        }
+    }
+    c.t.pins.push(Pin { box:b,port:a,x:c.t.boxes[b].x,y:c.t.boxes[b].y,fixed:false,inset:sides,margin,area:c.grid_area.lookup(b) })
 }
 
 /// Which ways the content of `b` runs over: 1 to the left, 2 to the top.

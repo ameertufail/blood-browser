@@ -90,3 +90,129 @@ test "a sticky cell in a moving row uses the remaining space in the table" {
         assert rect(t,target).y == sample.1
     }
 }
+
+test "sticky margins limit travel at the right and bottom edges" {
+    let p = page()
+    let root = add(mut p,0,style(.Block))
+    let port = sized(200.0,200.0)
+    port.overflow_x = .Auto
+    port.overflow_y = .Auto
+    let scroller = add(mut p,root,move port)
+    let parent = add(mut p,scroller,sized(300.0,300.0))
+    let s = sized(50.0,50.0)
+    s.position = .Sticky
+    s.inset[0] = .Len(.Px(0.0))
+    s.inset[3] = .Len(.Px(0.0))
+    s.margin[1] = .Len(.Pct(10.0))
+    s.margin[2] = .Len(.Px(30.0))
+    let pin = add(mut p,parent,move s)
+    let _ = add(mut p,scroller,sized(700.0,400.0))
+    let t = solve(p)
+    for offset in [220.0f32,250.0,221.0,0.0] {
+        t.scroll_to(t.of_node[scroller],offset,offset)
+        let r = rect(t,pin)
+        assert r.x == fmin(0.0,220.0-offset)
+        assert r.y == r.x
+    }
+}
+
+test "sticky margins limit travel at the left and top edges" {
+    let p = page()
+    let root = add(mut p,0,style(.Block))
+    let port = sized(200.0,200.0)
+    port.overflow_x = .Auto
+    port.overflow_y = .Auto
+    let scroller = add(mut p,root,move port)
+    let outer = sized(300.0,300.0)
+    outer.margin[0] = .Len(.Px(200.0))
+    outer.margin[3] = .Len(.Px(200.0))
+    let parent = add(mut p,scroller,move outer)
+    let _ = add(mut p,parent,sized(10.0,220.0))
+    let s = sized(50.0,50.0)
+    s.position = .Sticky
+    s.inset[1] = .Len(.Px(0.0))
+    s.inset[2] = .Len(.Px(0.0))
+    s.margin[0] = .Len(.Px(30.0))
+    s.margin[3] = .Len(.Px(30.0))
+    let pin = add(mut p,parent,move s)
+    let t = solve(p)
+    assert rect(t,pin).x == 230.0
+    assert rect(t,pin).y == 230.0
+}
+
+test "sticky margins preserve negative lengths and ignore distributed auto space" {
+    let p = page()
+    let root = add(mut p,0,style(.Block))
+    let port = sized(200.0,200.0)
+    port.overflow_x = .Auto
+    port.overflow_y = .Auto
+    let scroller = add(mut p,root,move port)
+    let parent = add(mut p,scroller,sized(300.0,300.0))
+    let s = sized(50.0,50.0)
+    s.position = .Sticky
+    s.inset[0] = .Len(.Px(0.0))
+    s.inset[3] = .Len(.Px(0.0))
+    s.margin[1] = .Auto
+    s.margin[2] = .Len(.Px(-20.0))
+    let pin = add(mut p,parent,move s)
+    let _ = add(mut p,scroller,sized(700.0,400.0))
+    let t = solve(p)
+    t.scroll_to(t.of_node[scroller],250.0,270.0)
+    assert rect(t,pin).x == 0.0
+    assert rect(t,pin).y == 0.0
+    t.scroll_to(t.of_node[scroller],260.0,275.0)
+    assert rect(t,pin).x == -10.0
+    assert rect(t,pin).y == -5.0
+}
+
+test "sticky table cells and rows ignore specified margins" {
+    for cell in [true,false] {
+        let p = page()
+        let root = add(mut p,0,style(.Block))
+        let table = add(mut p,root,style(.Table))
+        let target = NONE
+        for i in 0..4 {
+            let row = add(mut p,table,style(.TableRow))
+            let td = style(.TableCell)
+            td.width = px(100.0)
+            td.height = px(30.0)
+            let d = add(mut p,row,move td)
+            if i == 0 { target = if cell { d } else { row } }
+        }
+        let id = p.s.of_node[target]
+        p.s.pool[id].position = .Sticky
+        p.s.pool[id].inset[0] = .Len(.Px(0.0))
+        p.s.pool[id].margin = [.Len(.Px(20.0));4]
+        let _ = add(mut p,root,sized(100.0,500.0))
+        let t = solve(p)
+        t.scroll_to(0,0.0,90.0)
+        assert rect(t,target).y == 0.0
+        t.scroll_to(0,0.0,91.0)
+        assert rect(t,target).y == -1.0
+    }
+}
+
+test "sticky non-atomic inlines ignore only block-axis margins" {
+    for vertical in [false,true] {
+        for atomic in [false,true] {
+            let p = page()
+            if vertical { p.s.texts[0].writing_mode = .VerticalRl }
+            let root = add(mut p,0,style(.Block))
+            let s = style(if atomic { .InlineBlock } else { .Inline })
+            s.position = .Sticky
+            s.inset[0] = .Len(.Px(0.0))
+            s.margin = [.Len(.Px(12.0));4]
+            let target = add(mut p,root,move s)
+            let _ = words(mut p,target,"sticky")
+            let t = solve(p)
+            assert t.pins.len() == 1
+            assert t.pins[0].box == t.of_node[target]
+            assert (t.boxes[t.of_node[target]].kind is .Inline) == !atomic
+            let m = t.pins[0].margin
+            assert m.t == (if atomic || vertical { 12.0 } else { 0.0 })
+            assert m.b == m.t
+            assert m.l == (if atomic || !vertical { 12.0 } else { 0.0 })
+            assert m.r == m.l
+        }
+    }
+}
