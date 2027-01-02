@@ -191,7 +191,9 @@ test "a reload follows the restored snap area through a later layout" {
 
 test "a reload waits for late content unless the page takes over scrolling" {
     provide { jsjit.RunGenerated.Off } {
-    for (action, want) in [("", "1500"), ("scrollTo(0,0)", "0"), ("scrollTo({top:0,behavior:'smooth'})", "0"),
+    for (action, want) in [("", "1500"), ("target.scrollIntoViewIfNeeded()", "1500"),
+            ("target.style.scrollMarginTop='40px'; target.scrollIntoViewIfNeeded()", "1500"),
+            ("scrollTo(0,0)", "0"), ("scrollTo({top:0,behavior:'smooth'})", "0"),
             ("document.body.style.height=(innerHeight+100)+'px'; scrollTo(0,50)", "50"), ("history.scrollRestoration='manual';history.scrollRestoration='auto'", "0")] {
         let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
         defer p.close()
@@ -199,7 +201,7 @@ test "a reload waits for late content unless the page takes over scrolling" {
         p.wait(.Load, 2000)?
         assert p.evaluate("scrollTo(0,1500); scrollY")? == "1500"
         let _ = p.evaluate("location.reload(); 1")?
-        answer_reload(mut p, "<body style='margin:0;height:100px'>")
+        answer_reload(mut p, "<body style='margin:0;height:100px'><button id=target>Visible</button>")
         p.wait(.Load, 2000)?
         assert p.evaluate("scrollY")? == "0"
         let _ = p.evaluate("$action; 1")?
