@@ -67,6 +67,9 @@ pub const TF_TRIALS:u64 = 3
 /// In the word of trials: judged once and kept. What still leaves then has no
 /// remedy, and `learn` is asked for one at few of the exits.
 priv const TF_SETTLED:u64 = 0x1_0000_0000
+/// A new script or quick target was observed. Coalesce
+/// observations until the next eligible entry or back edge.
+priv const TF_EXTEND:u64 = 0x2_0000_0000
 
 priv const ROW_CONTROL:u64 = 0
 /// Word zero counts publication traffic independently of the stats
@@ -90,20 +93,20 @@ priv const TD_CTOR_SPILL:u64 = 4
 priv const TD_CTOR_PROTO:u64 = 5
 priv const TD_CTOR_HEAD:u64 = 6
 priv const TD_FLAGS:u64 = 7
-/// It has called a script function through the driver.
-priv const TD_CALLS:u64 = 1
 /// A constructor whose object is there before it runs.
 priv const TD_PLAIN_CTOR:u64 = 2
 
 /// `Func.heat` counts down to compilation, from Tuning.heat at the first
-/// event. Compiled and refused functions stop: only a function that is DONE
-/// can have code in the current generation.
+/// event. The two published states stop counting. SPARES means a
+/// script call went through the driver and should get room next time.
 priv const HEAT_DONE:u32 = 0xffff_ffff
+priv const HEAT_SPARES:u32 = 0xffff_fffe
 /// Never compiled: activations of this function are resumed or cannot start
 /// in generated code.
-priv const HEAT_NEVER:u32 = 0xffff_fffe
-/// Machine instructions that a native call and its return save over the
-/// interpreter's, for the function called.
+priv const HEAT_NEVER:u32 = 0xffff_fffd
+/// One saved boundary: completing a built-in inline avoids one trip.
+/// Linking script to script avoids the call out and the trip back; the
+/// call stub credits both to the callee that would lose the link.
 priv const CALL_SAVES:u64 = 700
 /// Refused publications in a row before a runtime stops compiling.
 priv const PUBLISH_TRIES:u64 = 3
@@ -303,7 +306,11 @@ priv fn common_at(rt:Runtime, facts:[u64]) -> u32 {
 priv fn common_routines(rt:Runtime) -> Vec<u64> {
     let at = if rt.tier.len() <= ROW_COMMON { NIL } else { common_at(rt,routine_facts(rt)) }
     let out:Vec<u64> = []
-    if at != NIL { for r in 0..ROUTINES.to_u64() { out.push(rt.tier[ROW_COMMON][at.to_u64()+3+r]) } }
+    if at != NIL {
+        out.reserve(ROUTINES.to_u64())
+        let row: view Vec<u64> = rt.tier[ROW_COMMON]
+        for r in 0..ROUTINES.to_u64() { out.push(row[at.to_u64()+3+r]) }
+    }
     out
 }
 
@@ -348,7 +355,8 @@ priv fn publish_function(mut rt:Runtime, f:Func, trace:bool, n:u32) -> (Baseline
                 break
             }
         }
-        forget_tier(mut rt)
+        forget_addresses(mut rt)
+        rt.tier[ROW_ARENA][0] = 0
         let next = jsjit.RunGenerated.generation()
         rt.tier[ROW_CONTROL][TW_GENERATION] = next
         if retried || next == 0 || next == age { break }
@@ -385,7 +393,7 @@ priv fn forget_addresses(mut rt:Runtime) needs { jsjit.RunGenerated } {
     let same = age != 0 && age == jsjit.RunGenerated.generation()
     rt.tier[ROW_CONTROL][TW_LAUNCHER] = 0
     for i in 0..rt.funcs.len() {
-        if rt.funcs[i].heat == HEAT_DONE {
+        if rt.funcs[i].heat >= HEAT_SPARES {
             if same { jsjit.RunGenerated.discard(age,tier_target(rt,rt.funcs[i].start)) }
             rt.funcs[i].heat = 1
         }
@@ -431,6 +439,10 @@ pub fn flush_tier(mut rt:Runtime) {
     }
     rt.host.jit_stats[21] += rt.tier[ROW_CONTROL][TW_RETIRED]
     rt.tier[ROW_CONTROL][TW_RETIRED] = 0
+    if rt.host.jit_stats.len() >= PROFILE_ORIGIN + 5 {
+        rt.host.jit_stats[PROFILE_ORIGIN + 4] += rt.tier[ROW_CONTROL][TW_RETURNS]
+        rt.tier[ROW_CONTROL][TW_RETURNS] = 0
+    }
 }
 
 /// Compile function `n` for its own realm, which is the current one, with
@@ -449,7 +461,28 @@ priv fn tier_up(mut rt:Runtime, n:u32) needs { jsjit.RunGenerated } {
         if trace { refuse_trial(mut rt,n,5) }
         return
     }
+    let prior = rt.tier[ROW_CONTROL][TW_TARGETS]
+    if prior <= REFRESH_LIMIT && rt.code.len() > REFRESH_LIMIT && (prior != 0 || rt.tier[ROW_CONTROL][TW_CALL_STUB] != 0) {
+        forget_addresses(mut rt)
+    }
     let start = rt.tier[ROW_CONTROL][TW_COMPILE_NS]
+    // Reserve stable displacements before lowering even a blind call.
+    let pc = f.start
+    while pc < f.end {
+        let ins = rt.code[pc]
+        let op = ins&127
+        if op == CALL || op == BARE_CALL || op == INVOKE { let _ = reserve_call(mut rt,pc) }
+        // As in baseline_compile, not the data behind a switch.
+        if op == RARE && (ins>>8)&255 == SWITCH {
+            if ins&128 != 0 && f.end-pc < 4 { break }
+            let d = decode_base(rt,pc)
+            let end = d.next.to_u64()+2*(d.c.to_u64()+1)
+            if end > f.end { break }
+            pc = end.to_u32()
+            continue
+        }
+        pc += if ins&128 == 0 { 1 } else { 4 }
+    }
     let (plan,p) = publish_function(mut rt,f,trace,n)
     let elapsed = rt.tier[ROW_CONTROL][TW_COMPILE_NS]-start
     if plan.instructions == 0 {
@@ -463,8 +496,12 @@ priv fn tier_up(mut rt:Runtime, n:u32) needs { jsjit.RunGenerated } {
     if trace { rt.tier[ROW_TRIAL_NS][n] = elapsed+16 }
     tier_room(mut rt,n)
     rt.funcs[n].heat = HEAT_DONE
+    // Published text consumes resident memory but no JS heap cells.
+    // Charge growth once, not as live cells on every collection.
+    rt.charge(plan.asm64.bytes.len())
     rt.tier[ROW_CONTROL][TW_COMPILED] += 1
     rt.tier[ROW_CONTROL][TW_BYTES] += plan.asm64.bytes.len()
+    rt.tier[ROW_ARENA][0] += plan.asm64.bytes.len()+plan.asm64.scratch_bytes()
     rt.tier[ROW_CONTROL][TW_OPS] += plan.instructions.to_u64()
     for i in f.start..f.end {
         let off = plan.asm64.labels[i-f.start]
@@ -531,25 +568,43 @@ priv fn tier_current(mut rt:Runtime) -> bool needs { jsjit.RunGenerated } {
 
 @cold
 priv fn renew_tier(mut rt:Runtime,now:u64,policy:u64) needs { jsjit.RunGenerated } {
-    forget_tier(mut rt)
+    forget_addresses(mut rt)
     rt.tier[ROW_CONTROL][TW_FAILURES] = 0
     rt.tier[ROW_CONTROL][TW_POLICY] = policy
+    rt.tier[ROW_ARENA][0] = 0
     rt.tier[ROW_CONTROL][TW_GENERATION] = now
 }
 
 /// Cold interception points: activation entry and backedge (`heat`), and
 /// return. The interpreter asks at every one, and hears nearly always "not
-/// yet" or "not at all": whether the function may have code, or is now due
-/// for it or for its first count. Ask it as `heat_event(..) && tier_check(..)`
-/// in the loop itself. A function around the two is not inlined and costs 40
-/// instructions, as it carries the provider's state.
+/// yet" or "not at all". Keep the call to tier_check and its borrow of
+/// the whole runtime outside both loops. A return only requests a check
+/// for DONE, never advances a countdown.
+@inline(always)
+priv fn tier_event(mut frame:Frame,mut funcs:Vec<Func>,pc:u32,heat:bool) -> bool {
+    if !heat_event(mut funcs[frame.func],heat) { return false }
+    frame.pc = pc
+    true
+}
+
 @inline(always)
 @overflow(wrap)
 priv fn heat_event(mut f:Func,heat:bool) -> bool {
     let left = f.heat
-    if !heat { return left == HEAT_DONE }
+    if !heat { return left >= HEAT_SPARES }
     if left-2 < HEAT_NEVER-2 { f.heat = left-1; return false }
     left != HEAT_NEVER
+}
+
+// A wide function space can cost more in counters and descriptors
+// than the code itself. Ask for sustained use once their potential
+// footprint exceeds half an arena chunk. heat=1 still compiles at once.
+priv fn initial_heat(functions:u64,heat:u64) -> u32 {
+    let first = std.num.clamp(heat,1,0x7fff_ffff)
+    if functions > jsjit.ARENA_CHUNK/(16*(TD_WORDS+TF_WORDS)) {
+        return std.num.min(first*first,0x7fff_ffff).to_u32()
+    }
+    first.to_u32()
 }
 
 /// Realms and isolated worlds share the runtime and this cache. A function
@@ -558,39 +613,49 @@ priv fn heat_event(mut f:Func,heat:bool) -> bool {
 @inline(never)
 priv fn tier_check(mut rt:Runtime,fi:u64,pc:u32,heat:bool) -> bool needs { jsjit.RunGenerated } {
     let n = rt.frames[fi].func
-    let age = jsjit.RunGenerated.generation()
-    if age == 0 { rt.funcs[n].heat = HEAT_NEVER; return false }
     if rt.tier.is_empty() { init_tier(mut rt) }
-    // Code that is there: a function that is DONE was found fit before.
-    if rt.tier[ROW_CONTROL][TW_GENERATION] == age && tier_target(rt,pc) != 0 &&
-        rt.frames[fi].flags & FRAME_RESUMED == 0 && rt.realm == rt.units[rt.funcs[n].unit].realm &&
-        !rt.host.tools.recording_coverage {
-        rt.frames[fi].pc = pc
-        return true
-    }
     let info = rt.funcs[n]
+    // The PC is already saved by the interpreter or the step. The
+    // launcher gate validates the generation before any code runs.
+    if info.heat >= HEAT_SPARES {
+        if rt.frames[fi].flags & FRAME_RESUMED != 0 || rt.realm != info.realm ||
+            rt.host.tools.recording_coverage { return false }
+        // write_entry resolves this PC in the live directory just
+        // before launch. Do not probe a sparse page twice.
+        let at = counter_index(rt.tier[ROW_CONTROL],n)+TF_TRIALS
+        if !heat || rt.tier[ROW_CONTROL][at] & TF_EXTEND == 0 { return true }
+        // An exit may admit another arm before the caller has even
+        // run through its code once. Batch such requests in a window.
+        let work = std.num.min(rt.tier[ROW_CONTROL][at-TF_TRIALS+TF_ATTEMPTS],0x3fff_ffff)
+        let prior = rt.tier[ROW_CONTROL][at]>>34
+        if prior != 0 && work < prior+(info.end-info.start).to_u64() { return true }
+        rt.tier[ROW_CONTROL][at] = (rt.tier[ROW_CONTROL][at] & (TF_EXTEND-1)) | (std.num.max(work,1)<<34)
+        unpublish(mut rt,n)
+        rt.funcs[n].heat = 1
+    }
+    if jsjit.RunGenerated.generation() == 0 { rt.funcs[n].heat = HEAT_NEVER; return false }
     if info.heat == 0 {
         if info.async_fn || info.generator || std.mem.size_of<Frame>() != 56 {
             rt.funcs[n].heat = HEAT_NEVER
             return false
         }
-        let first = std.num.clamp(jsjit.RunGenerated.tuning().heat,1,0x7fff_ffff).to_u32()
+        let first = initial_heat(rt.funcs.len(),jsjit.RunGenerated.tuning().heat)
         rt.funcs[n].heat = std.num.max(first-1,1)
         if first > 1 { return false }
     }
     let _ = tier_current(mut rt)
-    let due = rt.funcs[n].heat != HEAT_DONE
-    if rt.frames[fi].flags & FRAME_RESUMED != 0 || rt.host.tools.recording_coverage ||
+    if !heat || rt.frames[fi].flags & FRAME_RESUMED != 0 || rt.host.tools.recording_coverage ||
         rt.realm != rt.units[info.unit].realm || pc < info.start || pc >= info.end {
         return false
     }
-    if due {
-        if !heat { return false }
-        tier_up(mut rt,n)
-    }
-    if tier_target(rt,pc) == 0 { return false }
-    rt.frames[fi].pc = pc
-    true
+    // Amortize trimming over a chunk of traffic, including table
+    // growth and assembler scratch. The plan is dead at this point;
+    // only the executable bytes are charged to the JS heap budget.
+    let before = rt.tier[ROW_ARENA][0]+rt.tier[ROW_CONTROL].len()*8
+    tier_up(mut rt,n)
+    let after = rt.tier[ROW_ARENA][0]+rt.tier[ROW_CONTROL].len()*8
+    if after/jsjit.ARENA_CHUNK > before/jsjit.ARENA_CHUNK { let _ = std.mem.trim_heap() }
+    tier_target(rt,pc) != 0
 }
 
 @inline
@@ -603,33 +668,33 @@ priv fn target_word(c:[u64],pc:u32) -> u64 {
     c[target_index(c,pc)]
 }
 
-/// The driver. It moves between generated code and the interpreter until
-/// the activation at `entry` returns; its caller has seen a target for the
-/// top frame.
+/// Run generated code until the activation at `entry` returns or the
+/// interpreter must take over (EMPTY). Yield instead of calling interpret:
+/// a native can call back into script at every level of either loop.
+@inline(never)
 @overflow(wrap)
-priv fn tier_dispatch(mut rt:Runtime,entry:u64) -> Value needs { jsjit.RunGenerated } fails { Throw } {
-    if rt.tier.is_empty() { init_tier(mut rt) }
+priv fn tier_dispatch(mut rt:Runtime,entry:u64,first:u64,source:u64) -> Value needs { jsjit.RunGenerated } fails { Throw } {
+    // The first turn follows tier_check or a successful guarded
+    // entry. Nothing can have changed generation since either.
+    let packet = first
+    let origin = source
     let ready = true
     let hot = false
-    let _ = tier_current(mut rt)
     let (policy,stress) = settings(rt.tier[ROW_CONTROL])
     let profiling = policy>>63 != 0
     let watched = profiling || stress
-    let cost = policy & 0xffff_ffff
-    let window = if cost == 0 { 0xffff_ffff_ffff_ffffu64 } else { ((policy>>32) & 0x7fff_ffff)*cost }
+    // Learning measures misses even when retirement is disabled.
+    // Zero-priced exits used to train on every miss indefinitely.
+    let cost = std.num.max(policy & 0xffff_ffff,1u64)
+    let window = ((policy>>32) & 0x7fff_ffff)*cost
     let last = 0u64
     let stamp = 0u64
     loop {
         let fi = rt.frames.len()-1
         let pc = rt.frames[fi].pc
-        if !(ready && tier_current(mut rt)) &&
+        if !ready &&
             !(heat_event(mut rt.funcs[rt.frames[fi].func],hot) && tier_check(mut rt,fi,pc,hot)) {
-            stamp = 0
-            let v = interpret(mut rt,entry)?
-            if !v.is_empty() { return v }
-            // It stops for nothing else than a target it has seen.
-            ready = true
-            continue
+            return EMPTY
         }
         // Turns of one activation. Native calls and returns stay in the
         // realm, so its global holds for as long as this loop runs. A turn
@@ -639,56 +704,92 @@ priv fn tier_dispatch(mut rt:Runtime,entry:u64) -> Value needs { jsjit.RunGenera
         let global = rt.global()
         let base = rt.frames[fi].base
         let func = rt.frames[fi].func
-        let calls = tier_calls(rt,func)
+        // This is a capacity hint, not an entry guard: if a callback
+        // changes it the call stub still checks the actual frame limit.
+        let spares = tier_calls(rt,func) || (fi > entry && tier_calls(rt,rt.frames[fi-1].func))
         loop {
-            // Room for native calls, also those of the caller that this may
-            // return to. None is a root until committed, and nothing
-            // collects or calls back during the borrow.
-            let spares = calls || (fi > entry && tier_calls(rt,rt.frames[fi-1].func))
-            if spares { for _ in 0..std.num.min(4u64,15998u64.saturating_sub(fi)) { let spare = rt.frames[fi]; rt.frames.push(spare) } }
+            // One control borrow for the whole no-callback stretch.
+            // No borrow of a row survives the handler or step.
+            let words = rt.tier[ROW_CONTROL].len()
+            let c = rt.tier[ROW_CONTROL].items.slice_mut(0,words)
             let bump = rt.bump.to_u64()
-            let fuel = if rt.fuel > 0 { rt.fuel.to_u64() } else { 0u64 }
-            // Work done since the last turn may have begun a new generation or
-            // given this function up; 0 sends the turn through tier_check.
-            let launcher = write_entry(mut rt.tier[ROW_CONTROL],pc,fi+1-entry,base,jsjit.RunGenerated.generation(),EntryWords {
-                top:rt.top.to_u64(), limit:std.num.min(rt.max_stack.to_u64(),rt.stack.len()), handlers:rt.handlers.len()
-                epoch:rt.epoch.to_u64(), bump, bump_end:rt.bump_end.to_u64(), realm:rt.realm.to_u64(), global:global.bits
-            })
-            if launcher == 0 || rt.host.tools.recording_coverage {
-                if spares { rt.frames.truncate(fi+1) }
-                rt.frames[fi].pc = pc
-                break
-            }
-            let packet = jsjit.RunGenerated.enter(launcher,mut rt.stack,mut rt.heap,fuel,mut rt.tier[ROW_CONTROL],mut rt.frames[entry..],rt.latin,rt.wide)
             if packet == std.u64.MAX {
-                if spares { rt.frames.truncate(fi+1) }
-                rt.frames[fi].pc = pc
-                forget_tier(mut rt)
-                break
+                // Room for native calls, also those of the caller that this may
+                // return to. None is a root until committed, and nothing
+                // collects or calls back during the borrow.
+                if spares {
+                    // The native stubs write every live field. Only a
+                    // committed prefix can ever be seen as roots.
+                    // Don't copy the live frame: generated code just
+                    // updated individual fields, so loading the whole
+                    // record back can stall on overlapping stores.
+                    let spare = Frame {
+                        window:0, args:0, handler:0, pc:0, base:0, func:0, dst:0, argc:0
+                        flags:0, realm:0, new_target:Value { bits:0 }, first_site:0
+                    }
+                    if fi <= 15994 {
+                        rt.frames.items.push(spare)
+                        rt.frames.items.push(spare)
+                        rt.frames.items.push(spare)
+                        rt.frames.items.push(spare)
+                    } else if fi < 15998 { for _ in fi..15998 { rt.frames.items.push(spare) } }
+                }
+                let fuel = if rt.fuel > 0 { rt.fuel.to_u64() } else { 0u64 }
+                // Work done since the last turn may have begun a new generation or
+                // given this function up; 0 sends the turn through tier_check.
+                let launcher = write_entry(mut c,pc,fi+1-entry,base,EntryWords {
+                    top:rt.top.to_u64(), limit:std.num.min(rt.max_stack.to_u64(),rt.stack.len()), handlers:rt.handlers.len()
+                    epoch:rt.epoch.to_u64(), bump, bump_end:rt.bump_end.to_u64(), realm:rt.realm.to_u64(), global:global.bits
+                })
+                if launcher == 0 || rt.host.tools.recording_coverage {
+                    if spares { rt.frames.truncate(fi+1) }
+                    rt.frames[fi].pc = pc
+                    // No target, or coverage enabled by a callback.
+                    // Give this PC to the interpreter, not tier_check.
+                    return EMPTY
+                }
+                packet = jsjit.RunGenerated.enter(launcher,mut rt.stack,mut rt.heap,fuel,mut c,mut rt.frames[entry..],rt.latin,rt.wide)
+                if packet == std.u64.MAX {
+                    if spares { rt.frames.truncate(fi+1) }
+                    rt.frames[fi].pc = pc
+                    forget_addresses(mut rt)
+                    break
+                }
             }
             let reason = (packet>>24)&255
             let at = (packet>>32).to_u32()
-            let left = read_exit(mut rt.tier[ROW_CONTROL],reason,func,cost)
+            // Every transfer ends the same synchronous borrow. Publish
+            // the live activation once, including on a native request.
+            let live = entry+c[TW_DEPTH]-1
+            let ran = rt.frames[live].func
+            let running_base = rt.frames[live].base
+            let left = read_exit(mut c,ran,reason,cost)
             if left.bump != bump {
                 if rt.entry.level != 0 { rt.handed += left.bump-bump }
                 rt.bump = left.bump.to_u32()
             }
-            let live = entry+left.depth-1
             if spares || live != fi { rt.frames.truncate(live+1) }
             rt.top = left.top.to_u32()
             if left.handler != 0 { take_handlers(mut rt,entry) }
             if rt.fuel > 0 { rt.fuel = (packet & 0xffffff).to_i32() }
-            if watched {
-                if profiling {
-                    let started = rt.tier[ROW_CONTROL][TW_ENTERED_AT]
-                    if stamp != 0 && started >= stamp {
-                        rt.host.jit_stats[last+2] += 1
-                        rt.host.jit_stats[last+3] += started-stamp
-                    }
-                    last = profile_bucket(mut rt.host.jit_stats,at,decode_base(rt,at).op,reason)
-                    rt.host.jit_stats[last+1] += 1
-                    stamp = rt.tier[ROW_CONTROL][TW_LEFT_AT]
+            if profiling {
+                // Count only completed launches. An exception can
+                // restart dispatch at a handler rather than a root.
+                let from = if origin == 0 && (fi != entry || pc > rt.funcs[func].start + rt.funcs[func].prefix.to_u32()) { 1u64 } else { origin }
+                if rt.host.jit_stats.len() < PROFILE_ORIGIN + 5 { ensure_profile(mut rt.host.jit_stats) }
+                rt.host.jit_stats[PROFILE_ORIGIN + from] += 1
+                origin = 3
+                let started = rt.tier[ROW_CONTROL][TW_ENTERED_AT]
+                if stamp != 0 && started >= stamp {
+                    rt.host.jit_stats[last+2] += 1
+                    rt.host.jit_stats[last+3] += started-stamp
                 }
+                let op = decode_base(rt,at).op
+                last = profile_bucket(mut rt.host.jit_stats,at,op,reason&7)
+                rt.host.jit_stats[last+1] += 1
+                stamp = rt.tier[ROW_CONTROL][TW_LEFT_AT]
+            }
+            if watched {
                 rt.frames[live].pc = at
                 if rt.no_gc == 0 && rt.tier[ROW_CONTROL][TW_STRESS] != 0 {
                     // The first 200 exits, then every 512th, in nested entries too.
@@ -696,31 +797,31 @@ priv fn tier_dispatch(mut rt:Runtime,entry:u64) -> Value needs { jsjit.RunGenera
                     rt.tier[ROW_CONTROL][TW_STRESS] = count+1
                     if count <= 200 || count%512 == 0 {
                         rt.collect()
-                        // Reclamation may have closed the trial we would charge below.
-                        // The live frame already holds the exit PC. Resume it normally.
-                        if rt.tier[ROW_CONTROL][TW_LAUNCHER] == 0 { hot = false; stamp = 0; break }
+                        // A release hook may have invalidated code.
+                        if rt.tier.is_empty() || tier_target(rt,at) == 0 { return EMPTY }
+                        ran = rt.frames[live].func
+                        running_base = rt.frames[live].base
                     }
                 }
             }
             // Native returns, calls and tail calls may have left another
             // activation on top, at the same depth too.
             let misses = left.misses
-            let ran = rt.frames[live].func
-            fi = live
-            base = rt.frames[live].base
-            if ran != func {
-                // The miss belongs to the function that is on top now.
-                if reason != 0 { misses = move_miss(mut rt.tier[ROW_CONTROL],func,ran,cost) }
-                func = ran
-                calls = tier_calls(rt,func)
+            if live != fi || ran != func {
+                spares = tier_calls(rt,ran) || (live > entry && tier_calls(rt,rt.frames[live-1].func))
             }
+            fi = live
+            base = running_base
+            func = ran
+            packet = std.u64.MAX
             let next = STEP_OTHER
             if reason == 0 {
                 let flags = rt.frames[fi].flags
                 if rt.handlers.len() == rt.frames[fi].handler &&
                     (flags == 0 || (flags == FRAME_CONSTRUCT && !(rt.funcs[func].kind is .DerivedConstructor))) {
-                    let dst = decode_base(rt,at).a
-                    let result = rt.stack[base+dst]
+                    // The return stub wrote RSI over the consumed
+                    // target. The stack still roots the value.
+                    let result = Value { bits:rt.tier[ROW_CONTROL][TW_TARGET] }
                     // A constructor gives its object unless it returns one.
                     if flags != 0 && !result.is_object() { result = rt.stack[base+2] }
                     let args = rt.frames[fi].window
@@ -734,19 +835,24 @@ priv fn tier_dispatch(mut rt:Runtime,entry:u64) -> Value needs { jsjit.RunGenera
                     break
                 }
             } else {
-                if misses >= window { judge_trial(mut rt,func) }
-                next = tier_step(mut rt,step_at(rt.code,at,fi,base,misses <= window>>left.settled))?
+                // Trial retirement can unpublish this function.
+                if (misses >> left.settled) >= window || (misses == window >> 2 && left.settled == 0) {
+                    judge_trial(mut rt,func,misses < window)
+                    if rt.funcs[func].heat < HEAT_SPARES {
+                        rt.frames[fi].pc = at
+                        return EMPTY
+                    }
+                }
+                let step = step_at(rt.code,at,fi,base,misses <= window>>2)
+                next = tier_step(mut rt,step)?
             }
             if next == STEP_OTHER {
                 // The interpreter goes on from here to its next event.
                 if reason != 0 && reason != 4 { rt.tier[ROW_CONTROL][counter_index(rt.tier[ROW_CONTROL],func)+TF_MISSES] += 2*cost }
                 rt.frames[fi].pc = at
-                let v = interpret(mut rt,entry)?
-                if !v.is_empty() { return v }
-                ready = true
-                break
+                return EMPTY
             }
-            if next == STEP_FRAME { hot = true; break }
+            if next == STEP_FRAME { origin = 2; hot = true; break }
             hot = next <= at
             pc = next
         }
@@ -760,14 +866,16 @@ priv struct EntryWords { top:u64, limit:u64, handlers:u64, epoch:u64, bump:u64, 
 
 /// What it may have changed.
 @derive(Copy)
-priv struct ExitWords { depth:u64, top:u64, bump:u64, handler:u64, misses:u64, settled:u32 }
+priv struct ExitWords { top:u64, bump:u64, handler:u64, misses:u64, settled:u32 }
 
 /// The control words of one entry, behind one check of the slice's length.
 /// 0 when `pc` has no code of this generation.
 @inline(always)
 @overflow(wrap)
-priv fn write_entry(mut c:[u64],pc:u32,depth:u64,base:u32,age:u64,w:EntryWords) -> u64 {
-    if age == 0 || c.len() < TW_FUNCTIONS || c[TW_GENERATION] != age || pc >= c[TW_TARGETS] { return 0 }
+priv fn write_entry(mut c:[u64],pc:u32,depth:u64,base:u32,w:EntryWords) -> u64 {
+    // The target table and launcher have to agree. enter compares
+    // this generation to the live one as part of the ownership gate.
+    if c.len() < TW_FUNCTIONS || c[TW_GENERATION] != c[TW_LAUNCHER] || pc >= c[TW_TARGETS] { return 0 }
     let target = c[target_index(c,pc)]
     if target == 0 { return 0 }
     c[TW_DEPTH] = depth
@@ -785,26 +893,29 @@ priv fn write_entry(mut c:[u64],pc:u32,depth:u64,base:u32,age:u64,w:EntryWords) 
 }
 
 /// Take what the code left, count the exit, and unless it was a return
-/// charge it to function `n`.
+/// charge the activation the code left, not necessarily the one that entered.
 @inline(always)
 @overflow(wrap)
-priv fn read_exit(mut c:[u64],reason:u64,n:u32,cost:u64) -> ExitWords {
-    if c.len() < TW_FUNCTIONS { return ExitWords { depth:1, top:0, bump:0, handler:0, misses:0, settled:2 } }
-    // The following word is the generation, not a sixth counter.
-    if reason < 5 { c[TW_EXITS+reason] += 1 } else { return ExitWords { depth:1, top:0, bump:0, handler:0, misses:0, settled:2 } }
-    let at = counter_index(c,n)+TF_MISSES
-    let misses = c[at]+(if reason == 0 { 0u64 } else { cost })
-    c[at] = misses
-    ExitWords { depth:c[TW_DEPTH], top:c[TW_TOP], bump:c[TW_BUMP], handler:c[TW_HANDLER], misses
-        settled:if c[at+TF_TRIALS-TF_MISSES] & TF_SETTLED != 0 { 5 } else { 2 } }
-}
-
-@overflow(wrap)
-priv fn move_miss(mut c:[u64],from:u32,to:u32,cost:u64) -> u64 {
-    c[counter_index(c,from)+TF_MISSES] -= cost
-    let at = counter_index(c,to)+TF_MISSES
-    c[at] += cost
-    c[at]
+priv fn read_exit(mut c:[u64],n:u32,reason:u64,cost:u64) -> ExitWords {
+    if c.len() < TW_FUNCTIONS { return ExitWords { top:0, bump:0, handler:0, misses:0, settled:0 } }
+    // Never index through to TW_GENERATION.
+    if reason < 5 { c[TW_EXITS+(reason&7)] += 1 }
+    else { return ExitWords { top:0, bump:0, handler:0, misses:0, settled:0 } }
+    // Return is not a trial miss; skip all per-function counters.
+    if reason == 0 {
+        return ExitWords { top:c[TW_TOP], bump:c[TW_BUMP], handler:c[TW_HANDLER], misses:0, settled:0 }
+    }
+    // A non-return exit proves this function has a descriptor.
+    // Borrow both trailing trial words under the same bound.
+    let end = c[c[TW_FUNCS_AT]+n.to_u64()]
+    let trial = c[end-(TF_WORDS-TF_MISSES)..end]
+    let settled = trial[TF_TRIALS-TF_MISSES] & TF_SETTLED != 0
+    let misses = trial[0]+cost
+    c[end-(TF_WORDS-TF_MISSES)] = misses
+    ExitWords { top:c[TW_TOP], bump:c[TW_BUMP], handler:c[TW_HANDLER], misses
+        // A profitable trial gets eight times the initial observation
+        // window. Shift down so even maximal settings cannot overflow.
+        settled:if settled { 3 } else { 0 } }
 }
 
 @inline(always)
@@ -822,20 +933,15 @@ priv fn descriptor(c:[u64],n:u32,word:u64) -> u64 {
     if at == 0 { 0 } else { c[at+word] }
 }
 
-/// Function `n`, which runs compiled, has called a script function through
-/// the driver.
-@overflow(wrap)
-priv fn note_calls(mut c:[u64],n:u32) {
-    if n < c[TW_FUNCS] {
-        let at = c[c[TW_FUNCS_AT]+n.to_u64()]
-        if at != 0 { c[at+TD_FLAGS] |= TD_CALLS }
-    }
+/// Keep the spare-frame hint in the same word that the interpreter
+/// already reads. A step after retirement must not revive the function.
+@inline(always)
+priv fn note_calls(mut f:Func) {
+    if f.heat == HEAT_DONE { f.heat = HEAT_SPARES }
 }
 
-/// Whether function `n` calls script functions, and so needs spare frames.
-/// Most calls of many functions are of built-ins, which need none.
-@inline
-priv fn tier_calls(rt:Runtime,n:u32) -> bool { descriptor(rt.tier[ROW_CONTROL],n,TD_FLAGS) & TD_CALLS != 0 }
+@inline(always)
+priv fn tier_calls(rt:Runtime,n:u32) -> bool { rt.funcs[n].heat == HEAT_SPARES }
 
 /// Up to two handlers opened natively become the interpreter's, the outer
 /// first. The outer word is only used while the inner one is.
@@ -877,7 +983,7 @@ pub fn tier_attempts(rt:Runtime) -> u64 {
 /// Only called on the Blood side of the entry boundary. Suspended
 /// activations carry absolute bytecode PCs, never machine return PCs.
 @cold
-priv fn retire_tier(mut rt:Runtime,n:u32,counter:u64) needs { jsjit.RunGenerated } {
+priv fn retire_tier(mut rt:Runtime,n:u32,counter:u64,early:bool) needs { jsjit.RunGenerated } {
     if jsjit.RunGenerated.profiling() { record_trial(mut rt,n,2) }
     unpublish(mut rt,n)
     rt.tier[ROW_CONTROL][TW_RETIRED] += 1
@@ -886,7 +992,8 @@ priv fn retire_tier(mut rt:Runtime,n:u32,counter:u64) needs { jsjit.RunGenerated
     // again with those a few times before leaving the function alone.
     let trials = (rt.tier[ROW_CONTROL][counter+TF_TRIALS] & (TF_SETTLED-1))+1
     let limits = jsjit.RunGenerated.tuning()
-    if trials < limits.trials {
+    // An extreme loss doesn't earn another immediate compilation.
+    if !early && trials < limits.trials {
         rt.tier[ROW_CONTROL][counter+TF_TRIALS] = trials
         rt.funcs[n].heat = 1
     } else {
@@ -895,9 +1002,6 @@ priv fn retire_tier(mut rt:Runtime,n:u32,counter:u64) needs { jsjit.RunGenerated
     }
 }
 
-/// A call compiled before anybody knew what it calls left for a built-in. If that has a form in place the
-/// function is compiled again, now that its caches know, out of the same few trials as one that left too often.
-/// Most such calls stay below what judge_trial objects to: a callback whose regular expression was null at first.
 @cold
 priv fn now_known(mut rt:Runtime,n:u32,pc:u32,q:u8) needs { jsjit.RunGenerated } {
     rt.tier[ROW_ARENA][1+(pc.to_u64()>>6)] &= ~(1u64<<(pc&63))
@@ -914,6 +1018,7 @@ priv fn now_known(mut rt:Runtime,n:u32,pc:u32,q:u8) needs { jsjit.RunGenerated }
 priv fn close_window(mut rt:Runtime,counter:u64) {
     rt.tier[ROW_CONTROL][TW_ATTEMPTS] += rt.tier[ROW_CONTROL][counter+TF_ATTEMPTS]
     rt.tier[ROW_CONTROL][counter+TF_ATTEMPTS] = 0
+    rt.tier[ROW_CONTROL][counter+TF_TRIALS] &= (TF_EXTEND<<1)-1
     rt.tier[ROW_CONTROL][counter+TF_ENTRIES] = 0
     rt.tier[ROW_CONTROL][counter+TF_MISSES] = 0
 }
@@ -924,11 +1029,25 @@ priv fn close_window(mut rt:Runtime,counter:u64) {
 /// starts from nothing, so a function that was good for a long time is judged
 /// by what it does now.
 @cold
-priv fn judge_trial(mut rt:Runtime,n:u32) needs { jsjit.RunGenerated } {
+priv fn judge_trial(mut rt:Runtime,n:u32,early:bool) needs { jsjit.RunGenerated } {
     let counter = counter_index(rt.tier[ROW_CONTROL],n)
-    let saved = rt.tier[ROW_CONTROL][counter+TF_ATTEMPTS]*jsjit.RunGenerated.tuning().saves+
+    let limits = jsjit.RunGenerated.tuning()
+    // A free exit counts towards refreshing the learning sample,
+    // never against a function's profitability.
+    if limits.exit_cost == 0 {
+        if !early {
+            close_window(mut rt,counter)
+            rt.tier[ROW_CONTROL][counter+TF_TRIALS] |= TF_SETTLED
+        }
+        return
+    }
+    let saved = rt.tier[ROW_CONTROL][counter+TF_ATTEMPTS]*limits.saves+
         rt.tier[ROW_CONTROL][counter+TF_ENTRIES]*CALL_SAVES
-    if rt.tier[ROW_CONTROL][counter+TF_MISSES] > saved { retire_tier(mut rt,n,counter) }
+    let spent = rt.tier[ROW_CONTROL][counter+TF_MISSES]
+    // Give a warming lookup table the full trial. Only abandon a
+    // quarter-window early when costs already dwarf the savings.
+    if early && saved >= spent >> 2 { return }
+    if spent > saved { retire_tier(mut rt,n,counter,early) }
     else {
         close_window(mut rt,counter)
         rt.tier[ROW_CONTROL][counter+TF_TRIALS] |= TF_SETTLED
@@ -939,8 +1058,11 @@ priv fn judge_trial(mut rt:Runtime,n:u32) needs { jsjit.RunGenerated } {
 /// counts, 10 decision counts, then (trials, native work, compile ns)
 /// for 8 logarithmic work bins. Not reachable from the plain loop.
 priv const PROFILE_START:u64 = 16412
+/// Successful launches from the host, interpreter, stepped callees,
+/// and continuations. Then returns directly from generated code to code.
+pub const PROFILE_ORIGIN:u64 = PROFILE_START+44
 priv fn ensure_profile(mut stats:Vec<u64>) {
-    while stats.len() < PROFILE_START+44 { stats.push(0) }
+    while stats.len() < PROFILE_ORIGIN + 5 { stats.push(0) }
 }
 
 priv fn refuse_trial(mut rt:Runtime,n:u32,reason:u64) {

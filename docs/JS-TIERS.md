@@ -281,20 +281,43 @@ The constants TW_*, TF_* and TD_* in tier_driver.blood name them.
 | 39 | the policy that every entry reads: cost of an exit, window, profiling |
 | 41 | native bytecodes of closed windows |
 
-The driver writes what an entry needs in one go and enters again after a side
-exit without validating again while the activation stays the same: a new
-generation, a function given up or coverage recording show as a missing
-target. The frequent exits are run by tier_step from the decoded operands, by
-the functions the interpreter's arms use; the rest run one instruction of the
-dispatch loop. Counters are moved to the page's statistics when
+### Crossing the driver boundary
+
+A fresh ordinary activation at the return floor can run directly from
+`dispatch`. Publication supplies the target table, generation, realm,
+and a heat state of DONE. When a step has had to call script, the state
+becomes SPARES; use the full driver from then on. Both states reset with
+the generation. No entry address lives in a frame or survives a callback.
+
+The direct path exposes exactly one frame with depth one. The call stub
+therefore fails its capacity check and the return stub takes the floor
+exit. Neither can use the native call limit, realm or global. The launcher
+still gets the current frame base, top, epoch, handlers, fuel, allocation
+range, all slices and a freshly looked-up PC target. The C permission
+and generation gate and poisoned launcher are the same as for the driver.
+Profiling, exit stress, coverage and unusual frame states take the ordinary path.
+
+On RET the stub puts RSI in the already consumed target slot. For a plain
+floor return with unchanged bump and no deferred handler, count the return,
+restore fuel, pop the frame and take that value. There is no trial miss,
+no return into another activation, no code address to resolve and no GC
+between the return and the read. All other successful entries hand the actual
+packet to `tier_dispatch` **without replay**. It first publishes generated
+state and recovers pending handlers, as for any other exit. A new generation,
+a function given up or coverage recording still prevents re-entry. Frequent exits are run by tier_step from the
+bytecode itself, by the functions the interpreter's arms use; the rest return to the
+interpreter at the exit PC. Counters are moved to the page's statistics when
 Blood.getJitStats or CLI timings ask, and before a heap is parked or discarded.
 
 The attempts word is written **per block entered, not per bytecode**: when a call
-enters the function (at the bytecode after the copied arguments, which every
-call passes) and at each loop back-edge. Each adds about the number of
+enters the function (at the bytecode after the copied arguments, or
+by the caller on its behalf if the direct entry copies past that point) and at each loop back-edge. Each adds about the number of
 bytecodes of its block, at the cost of adding one (`BLOCK_LENGTHS` in
 baseline.blood), because judge_trial compares what bytecodes save with what
-exits cost.
+exits cost. A backedge adds the length of the loop, up to 100 operations,
+including forward branches not taken but excluding operand words and
+switch tables. Entry uses the larger of half the function's remaining
+words and its initial straight-line bytecode count, capped at 60.
 With `BLOOD_JS_JIT=profile` the word counts every bytecode as it used to,
 since the profile divides by it and subtracts exits from it.
 

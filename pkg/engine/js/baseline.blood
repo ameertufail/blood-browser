@@ -172,7 +172,9 @@ priv const SEARCH:u32 = 31
 priv const FIND_TEXT:u32 = 32
 /// Math.round of a double in RAX.
 priv const ROUND:u32 = 33
-priv const ROUTINES:u32 = 34
+// Shared epilogues for exits 1..4. Each takes the bytecode PC in EAX.
+priv const FIRST_EXIT:u32 = 34
+priv const ROUTINES:u32 = FIRST_EXIT+4
 
 /// Whether the driver hands over the text of strings: `rt.latin` and
 /// `rt.wide` as the last two slices of `RunGenerated.enter`, which puts
@@ -1038,8 +1040,12 @@ pub fn baseline_routines(rt:Runtime) -> Baseline {
     for _ in 1u32..ROUTINES { let _ = c.m.label() }
     c.pool = c.m.label()
     for _ in 1..POOL.len() { let _ = c.m.label() }
-    for r in 0u32..ROUTINES { if r != EXTEND && r != WRITE_KEYED { c.m.keep(c.routines+r) } }
+    for r in 0u32..FIRST_EXIT { if r != EXTEND && r != WRITE_KEYED { c.m.keep(c.routines+r) } }
     c.write_routines(rt)
+    for reason in 1u32..5 {
+        c.m.bind(c.routines+FIRST_EXIT+(reason-1))
+        c.exit_packet(reason)
+    }
     c.write_pool()
     if !c.m.resolve() || c.beyond { return Baseline {} }
     Baseline { asm64:std.mem.replace(mut c.m,jsjit.X64.new()), instructions:ROUTINES, start:c.routines }
@@ -2446,6 +2452,9 @@ priv fn Lower.write_builtin(mut c:Lower, rt:Runtime, q:u8, this:u32, args:Vec<u3
 
 priv fn Lower.charge_builtin(mut c:Lower) {
     c.m.dec(false,R8)
+    // A completed inline call avoided the runtime too. This is the
+    // window-local savings counter, not the native frame push total.
+    c.m.inc_mem(true,control(TF_ENTRIES.to_u32()+c.counter))
 }
 
 /// Pass a cell index, not a tagged value, to the Latin search routines.
@@ -2982,15 +2991,26 @@ priv fn guess_scoped(rt:Runtime, env:u64, levels:u32, slot:u32) -> u64 {
 
 // -- Control
 
-/// Spend a unit of fuel on the way back to the start of a loop, which is
-/// `length` words of code long.
-priv fn Lower.turn(mut c:Lower, length:u32) {
+/// Spend a unit of fuel on the way back to the start of a loop.
+/// The assembler already records where each instruction begins: operand
+/// words and switch data never get a bound label. Count the instructions
+/// without walking or decoding the bytecode again.
+priv fn Lower.turn(mut c:Lower, start:u32, end:u32) {
     if c.poll == NIL { c.poll = c.m.label() }
     let poll = c.poll
     c.m.alu_imm(jsjit.CMP,false,R8,1)
     c.m.jump(NOT_ABOVE,poll)
     c.m.dec(false,R8)
-    if !c.profile { c.count(std.num.clamp(length*3/4,1u32,100u32)) }
+    if !c.profile {
+        let ops = 0u32
+        // At most 100 wide operations' worth of labels, even for
+        // overlapping loops containing very large switch tables.
+        for i in start..std.num.min(end,start+400) {
+            if c.m.labels[i] != NIL { ops += 1 }
+            if ops == 100 { break }
+        }
+        c.count(std.num.max(ops,1))
+    }
 }
 
 /// What an entry or a turn of a loop adds to the attempts word: 1, so that
@@ -3668,7 +3688,7 @@ priv fn Lower.instruction(mut c:Lower, rt:Runtime, f:Func, d:BaselineOp) -> u32 
                 c.m.jump(ALWAYS,again)
                 c.m.bind(done)
             } else if c3 != 0 { return 1 }
-            if b < d.next { c.turn(d.next-std.num.min(b,d.next)) }
+            if b < d.next { c.turn(target,d.next-f.start) }
             c.m.slot(true,RAX,a)
             c.m.slot(false,RAX,1)
             c.m.jump(ALWAYS,target)
@@ -3721,7 +3741,7 @@ priv fn Lower.instruction(mut c:Lower, rt:Runtime, f:Func, d:BaselineOp) -> u32 
             c.m.load(false,RAX,low(a))
             if op == LOOP_LT { c.m.inc(false,RAX) } else { c.m.dec(false,RAX) }
             c.m.jump(OVERFLOW,miss)
-            c.turn(d.next-std.num.min(b,d.next))
+            c.turn(target,d.next-f.start)
             c.m.mov(false,R11,RAX)
             c.store_int(a)
             c.int_op(jsjit.CMP,R11,y)
@@ -3750,7 +3770,7 @@ priv fn Lower.instruction(mut c:Lower, rt:Runtime, f:Func, d:BaselineOp) -> u32 
             }
             if back {
                 if cc != ALWAYS { c.m.hop(cc ^ 1,skip) }
-                c.turn(d.next-std.num.min(b,d.next))
+                c.turn(target,d.next-f.start)
                 c.m.jump(ALWAYS,target)
             } else if b != d.next || cc != ALWAYS { c.m.jump(cc,target) }
             c.m.bind(skip)
@@ -3912,7 +3932,45 @@ priv fn Lower.sum_up(mut c:Lower, group:u32, first:u32, reason:u32) {
     c.m.bind(group)
     c.m.zero_extend(RAX,RAX)
     c.m.alu_imm(jsjit.ADD,false,RAX,first)
+    c.to_exit(reason)
+}
+
+/// Retarget the existing jump, not a call. No extra jump on a miss.
+/// A profiling plan needs its own stamp, and a stand-alone plan must
+/// still resolve with no addresses. link() checks external reach.
+priv fn Lower.to_exit(mut c:Lower, reason:u32) {
+    if !c.profile && !c.common.is_empty() {
+        let target = c.common[FIRST_EXIT+(reason-1)]
+        if target != 0 { c.m.jump_out(target); return }
+    }
     c.m.jump(ALWAYS,c.shared+reason)
+}
+
+priv fn Lower.exit_packet(mut c:Lower, reason:u32) {
+    c.m.shift(jsjit.SHL,true,RAX,32)
+    c.m.alu(jsjit.OR,true,RAX,R8)
+    c.m.alu_imm(jsjit.OR,true,RAX,reason<<24)
+    if c.profile { c.m.stamp(288) }
+    c.m.ret()
+}
+
+/// The same credit when the caller replays the leading CLEAR and ARGs.
+priv fn entry_weight(rt:Runtime, f:Func, entry:u32) -> u32 {
+    // Half the words is a rough estimate for a branching
+    // function. Don't discount the straight-line prefix: even
+    // a short helper can execute twice that many instructions.
+    let weight = std.num.clamp((f.end-entry)/2,1u32,60u32)
+    let prefix = 0u32
+    let pos = entry
+    while weight < 60 && pos < f.end && prefix < 60 {
+        let w = rt.code[pos]
+        let op = w & 127
+        prefix += 1
+        // RARE includes switches, whose tables are not code.
+        if op is RET | EXIT | JMP | JT | JF | JEMPTY | JDEF | JNULL | JFCMP | LOOP_LT | RAISE | RARE { break }
+        pos += if w & 128 == 0 { 1 } else { 4 }
+    }
+    std.num.max(weight,prefix)
 }
 
 pub fn baseline_compile(rt:Runtime, f:Func, profile:bool=false, function_id:u32=0) -> Baseline {
@@ -3966,7 +4024,7 @@ pub fn baseline_compile(rt:Runtime, f:Func, profile:bool=false, function_id:u32=
         // The driver's profile subtracts exits from this word and divides
         // by it, so with profiling on it counts bytecodes, not blocks.
         if profile { c.count(1) } else if pc == entry {
-            c.count(std.num.clamp((f.end-entry)/2,1u32,60u32))
+            c.count(entry_weight(rt,f,entry))
         }
         c.yes.target = NIL
         c.builtin_test = false
@@ -3976,7 +4034,7 @@ pub fn baseline_compile(rt:Runtime, f:Func, profile:bool=false, function_id:u32=
         let reason = c.instruction(rt,f,d)
         if reason <= 1 {
             c.m.imm32(RAX,pc)
-            c.m.jump(ALWAYS,c.shared+1)
+            c.to_exit(1)
             reason = 1
         }
         if c.miss != NIL { c.exits.push(ExitSite { label:c.miss, pc, reason }) }
@@ -3994,17 +4052,33 @@ pub fn baseline_compile(rt:Runtime, f:Func, profile:bool=false, function_id:u32=
     for reason in 1u32..5 {
         if !c.m.used(c.shared+reason) { continue }
         c.m.bind(c.shared+reason)
-        c.m.shift(jsjit.SHL,true,RAX,32)
-        c.m.alu(jsjit.OR,true,RAX,R8)
-        c.m.alu_imm(jsjit.OR,true,RAX,reason<<24)
-        if profile { c.m.stamp(288) }
-        c.m.ret()
+        c.exit_packet(reason)
     }
     if c.local_routine { c.write_routines(rt) }
     c.write_pool()
     if c.beyond { return Baseline {} }
     if !c.m.resolve() { return Baseline { far:c.m.far, asm64:std.mem.replace(mut c.m,jsjit.X64.new()) } }
     Baseline { asm64:std.mem.replace(mut c.m,jsjit.X64.new()), instructions:count, calls:c.calls, start:f.start, blind:std.mem.replace(mut c.blind,[]), built:std.mem.replace(mut c.built,[]) }
+}
+
+test "the retirement estimate counts operations, not operands or switch data" {
+    // A wide move, switch with two slots, narrow move and wide
+    // latch have the same weight as four narrow instructions.
+    let wide = Lower { m:jsjit.X64.new() }
+    let narrow = Lower { m:jsjit.X64.new() }
+    for _ in 0..17 { let _ = wide.m.label() }
+    for i in [0u32,4,12,13] { wide.m.bind(i) }
+    for _ in 0..4 {
+        let label = narrow.m.label()
+        narrow.m.bind(label)
+    }
+    wide.turn(0,17)
+    narrow.turn(0,4)
+    wide.m.bind(wide.poll)
+    narrow.m.bind(narrow.poll)
+    assert wide.m.resolve() && narrow.m.resolve()
+    assert wide.m.bytes.len() == narrow.m.bytes.len()
+    for i in 0..wide.m.bytes.len() { assert wide.m.bytes[i] == narrow.m.bytes[i] }
 }
 
 test "baseline labels identify decoded instructions, not wide operands" {
