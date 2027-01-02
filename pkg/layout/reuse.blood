@@ -191,7 +191,7 @@ priv fn reuse_ifc(mut c:Ctx,p:Prep,s:css.Styles,mut db:fonts.FontDb,b:u32,i:u32,
     for j in 0..p.raw.len() {
         let a = c.previous[0].sources.raw[span.0.to_u64() + j]
         let z = p.raw[j]
-        if a.k != z.k || a.joins != z.joins || a.from != z.from || a.to != z.to || !same_text(mut c,s,a.tx,z.tx) || !settled(mut c,s,mut db,z.tx) { return false }
+        if a.k != z.k || a.joins != z.joins || a.ruby != z.ruby || a.from != z.from || a.to != z.to || !same_text(mut c,s,a.tx,z.tx) || !settled(mut c,s,mut db,z.tx) { return false }
     }
     // Taken by another context already: the hint was ambiguous.
     for j in q.from..q.to {

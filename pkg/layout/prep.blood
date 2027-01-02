@@ -46,7 +46,8 @@ pub struct Seg {
     /// Advance with trailing spaces, and those spaces alone when they hang at a line end.
     pub w: f32
     pub sp: f32
-    /// 0 no break after, 1 break, 3 break that shows a hyphen.
+    /// 0 no break after, 1 break, 3 break that shows a hyphen. 2 is a break only because a picture
+    /// or control comes next: a line may end here, but the min-content width doesn't count on it.
     pub brk: u8
 }
 
@@ -77,7 +78,7 @@ pub struct Cut { pub run: u32, pub g0: u32, pub g1: u32, pub space: f32 = 0.0, p
 /// Shaping fills the segment range, run, bidi level and fallback
 /// metrics. None of those belong to the initial whitespace pass.
 @derive(Copy)
-priv struct RawItem { k: IK, box: u32, from: u32, to: u32, tx: u32, joins: bool = false }
+priv struct RawItem { k: IK, box: u32, from: u32, to: u32, tx: u32, joins: bool = false, ruby: bool = false }
 
 pub struct Prep {
     /// Text of the context being collected.
@@ -518,7 +519,7 @@ priv fn collect(mut c: Ctx, mut p: Prep, doc: dom.Document, s: css.Styles, mut d
         } else {
             p.ascii = false
             p.text.push("\u{FFFC}")
-            p.raw.push(RawItem { k: .Atom, box: at, from: here, to: p.at(), tx })
+            p.raw.push(RawItem { k: .Atom, box: at, from: here, to: p.at(), tx, ruby: flags & W_RUBY != 0 })
             p.space = false
         }
         if deeper && c.t.boxes[at].first != NONE {
@@ -785,10 +786,14 @@ priv fn breaks_before_marks(text:[u8],mut breaks:Vec<u8>) {
     }
 }
 
-/// Pictures and controls may be parted from a no-break space beside them, as in every browser.
-priv fn breaks_beside_spaces(text:[u8],mut breaks:Vec<u8>,from:u64,to:u64) {
-    if from >= 2 && text[from-2] == 0xC2 && text[from-1] == 0xA0 && breaks[from-1] == 0 { breaks[from-1] = 1 }
-    if to > 0 && to + 1 < text.len() && text[to] == 0xC2 && text[to+1] == 0xA0 && breaks[to-1] == 0 { breaks[to-1] = 1 }
+/// In `Prep.breaks`: the characters alone allow no break here, but one of them stands for a picture or control.
+const BREAK_BESIDE: u8 = 3
+
+/// A line may end before and after every picture and control, whatever character is beside it: a bracket, a
+/// comma, a no-break space.
+priv fn breaks_beside(mut breaks:Vec<u8>,from:u64,to:u64) {
+    if from > 0 && breaks[from-1] == 0 { breaks[from-1] = BREAK_BESIDE }
+    if to > 0 && to < breaks.len() && breaks[to-1] == 0 { breaks[to-1] = BREAK_BESIDE }
 }
 
 /// Whether text on both sides of an edge of the inline box `b` is shaped as one: there is no room between.
@@ -853,7 +858,8 @@ priv fn finish(mut c: Ctx, mut p: Prep, s: css.Styles, mut db: fonts.FontDb, b: 
         for i in 1..p.breaks.len() { p.breaks[i - 1] = p.breaks[i] }
         if !bytes.is_empty() { p.breaks[bytes.len() - 1] = if bytes[bytes.len() - 1] == ' ' { 1 } else { 0 } }
         if isolates { breaks_before_marks(bytes,mut p.breaks) }
-        for x in p.raw { if x.k is .Atom { breaks_beside_spaces(bytes,mut p.breaks,x.from.to_u64(),x.to.to_u64()) } }
+        // Ruby is text to the characters around it.
+        for x in p.raw { if x.k is .Atom && !x.ruby { breaks_beside(mut p.breaks,x.from.to_u64(),x.to.to_u64()) } }
     }
     let levels: Vec<u8> = if needs_bidi { fonts.bidi_levels(p.text,if c.st(b).bidi is .Plaintext { .None } else { .Some(rtl) }) } else { [] }
     let first = c.items.len().to_u32()
@@ -876,7 +882,8 @@ priv fn finish(mut c: Ctx, mut p: Prep, s: css.Styles, mut db: fonts.FontDb, b: 
             let lv: u8 = if it.k is .Br | .Oof { if rtl { 1 } else { 0 } } else if needs_bidi && edge.to_u64() < levels.len() { levels[edge] } else if rtl { 1 } else { 0 }
             // Later text tuning only changes intra-item opportunities.
             let end = if it.k is .Close { it.from } else if it.k is .Atom { it.to } else { 0 }
-            let boundary = end > 0 && p.breaks[end-1] != 0
+            // The break beside a picture belongs to what the picture is in, not to an element that ends there.
+            let boundary = end > 0 && p.breaks[end-1] != 0 && (it.k is .Atom || p.breaks[end-1] != BREAK_BESIDE)
             c.items.push(Item { from: it.from + base_at, to: it.to + base_at, level: lv, boundary, ..it })
             if c.keep { c.sources.of_item.push(c.sources.raw.len().to_u32() + r.to_u32()) }
         } else {
@@ -1075,7 +1082,7 @@ priv fn cut_segs(mut c: Ctx, text:[u8], breaks:[u8], tx: u32, run: u32, from: u3
         }
         let brk: u8 = 0
         if wraps && (if breaks.is_empty() { text[e-1] == ' ' } else { breaks[e-1] != 0 }) {
-            brk = 1
+            brk = if !breaks.is_empty() && breaks[e-1] == BREAK_BESIDE { 2 } else { 1 }
             if e >= start + 2 && text[e - 1] == 0xAD && text[e - 2] == 0xC2 { brk = 3 }
         }
         c.segs.push(Seg { to: e + base_at, g: gi.to_u32(), w: sane(w), sp: sane(sp), brk })

@@ -1,0 +1,122 @@
+namespace layout
+
+priv const BOX_ROW_SHEET: str = "div{display:block;width:100px;font-size:16px;line-height:20px} span{display:inline} rt{display:ruby-text} b{display:inline-block;width:100px;height:20px;vertical-align:top}"
+
+priv struct BoxRow { d:dom.Document, root:base.NodeId, box:base.NodeId = base.NO_NODE }
+
+/// A block with `style` and these parts: `#css` is a box, `<css` starts a span, `>` ends it, `@` is ruby, and
+/// anything else is text.
+priv fn box_row(style:str,parts:[str]) -> BoxRow {
+    let d = dom.Document.new()
+    let root = d.create_element("div")
+    d.append(d.root,root)
+    d.set_attr(root,base.atom.STYLE,style)
+    let p = BoxRow { d:move d,root }
+    let at = root
+    for part in parts {
+        let first = part.byte(0)
+        if first == '>' { at = p.d.at(at).parent; continue }
+        let n = if first == '#' { p.d.create_element("b") } else if first == '<' { p.d.create_element("span") }
+            else if first == '@' { p.d.create_element("ruby") } else { p.d.create_text(part) }
+        p.d.append(at,n)
+        if first == '#' || first == '<' { p.d.set_attr(n,base.atom.STYLE,part[1..]) }
+        if first == '#' || first == '@' { p.box = n }
+        if first == '<' { at = n }
+        if first == '@' {
+            let text = p.d.create_text("abc")
+            p.d.append(n,text)
+            let rt = p.d.create_element("rt")
+            p.d.append(n,rt)
+            let small = p.d.create_text("x")
+            p.d.append(rt,small)
+        }
+    }
+    move p
+}
+
+/// The block and the last box in it.
+priv fn box_row_rects(style:str,parts:[str]) -> (base.Rect,base.Rect) {
+    let p = box_row(style,parts)
+    let e = css.Engine.new(css.Media {})
+    e.set_sheets([css.parse_sheet(BOX_ROW_SHEET,"")])
+    let s = e.style_all(mut p.d)
+    let db = fonts.FontDb.new()
+    let t = run(p.d,s,mut db,Map.new(),Options { viewport:base.Size { w:400.0,h:300.0 } })
+    (rect(t,p.root.ix),rect(t,p.box.ix))
+}
+
+test "a line breaks between a box and any character beside it" {
+    let wrong: str = ""
+    for c in ["(","[","{","\"","'","“","‘","«",")","]","}","”","’","»",",",".","/","!",":","$","a","「","」","。","\u{A0}","\u{2011}"] {
+        let (row,box) = box_row_rects("",[c.clone(),"#"])
+        if row.h != 40.0 || box.y != 20.0 { wrong.push(" before the box: $c") }
+        let (row2,box2) = box_row_rects("",["#",c.clone()])
+        if row2.h != 40.0 || box2.y != 0.0 { wrong.push(" after the box: $c") }
+    }
+    assert wrong == ""
+    for style in ["","direction:rtl","word-break:keep-all","word-break:break-all","white-space:pre-wrap"] {
+        let (row,box) = box_row_rects(style,["(","#",")"])
+        assert row.h == 60.0 && box.y == 20.0
+    }
+    // The ends of elements between them make no difference.
+    assert box_row_rects("",["<","(",">","<","#",">","<",")",">"]).0.h == 60.0
+}
+
+test "a character stays beside a box while there is room" {
+    let (row,box) = box_row_rects("",["(","#width:80px",")"])
+    assert row.h == 20.0 && box.x > 5.0 && box.x < 6.0
+    // The bracket is not taken to the next line with the box.
+    let (_,next) = box_row_rects("",["aa (","#width:80px"])
+    assert next.x == 0.0 && next.y == 20.0
+}
+
+test "the min-content width breaks after a box but not between a bracket and a box" {
+    let (row,box) = box_row_rects("width:min-content",["(","#"])
+    assert row.w > 105.0 && row.w < 106.0 && box.y == 0.0
+    let (space,_) = box_row_rects("width:min-content",["\u{A0}","#"])
+    assert space.w > 104.0 && space.w < 105.0
+    let (comma,_) = box_row_rects("width:min-content",["#",","])
+    assert comma.w == 100.0 && comma.h == 40.0
+    // The padding around the box stays with it.
+    for after in [","," a","a"] {
+        let (padded,_) = box_row_rects("width:min-content",["<padding:0 10px","#width:60px",">",after.clone()])
+        assert padded.w == 80.0 && padded.h == 40.0
+    }
+}
+
+test "text that does not wrap keeps its side of a box" {
+    assert box_row_rects("white-space:nowrap",["(","#",")"]).0.h == 20.0
+    assert box_row_rects("",["<white-space:nowrap","(",">","#"]).0.h == 20.0
+    assert box_row_rects("",["<white-space:nowrap","#",">",")"]).0.h == 20.0
+    assert box_row_rects("",["(","<white-space:nowrap","#",">"]).1.y == 20.0
+}
+
+test "preserved spaces after a box hang, but break-spaces takes them to the next line" {
+    assert box_row_rects("white-space:break-spaces",["#"," "]).0.h == 40.0
+    let p = box_row("white-space:pre-wrap",["#"," a"])
+    let e = css.Engine.new(css.Media {})
+    e.set_sheets([css.parse_sheet(BOX_ROW_SHEET,"")])
+    let s = e.style_all(mut p.d)
+    let db = fonts.FontDb.new()
+    let t = run(p.d,s,mut db,Map.new(),Options { viewport:base.Size { w:400.0,h:300.0 } })
+    assert t.lines.len() == 2 && t.lines[1].w < 10.0
+}
+
+test "ruby is text to the characters beside it, also when a box becomes ruby" {
+    let p = box_row("",["aaaaaaaaa(","@",")"])
+    let e = css.Engine.new(css.Media {})
+    e.set_sheets([css.parse_sheet(BOX_ROW_SHEET,"")])
+    let db = fonts.FontDb.new()
+    let o = Options { viewport:base.Size { w:400.0,h:300.0 },retain:true }
+    p.d.set_attr(p.box,base.atom.STYLE,"display:ruby")
+    let s = e.style_all(mut p.d)
+    let t = run(p.d,s,mut db,Map.new(),o)
+    assert rect(t,p.box.ix).x > 80.0
+    for display in ["inline-block","ruby"] {
+        p.d.set_attr(p.box,base.atom.STYLE,"display:$display")
+        s = e.style_all(mut p.d)
+        t.relayout(p.d,s,mut db,Map.new(),o)
+        assert t.matches_layout(run(p.d,s,mut db,Map.new(),o))
+        assert (rect(t,p.box.ix).x == 0.0) == (display == "inline-block")
+    }
+}

@@ -1556,7 +1556,8 @@ pub fn Ctx.measure_lines(mut c: Ctx, b: u32, q: Ifc, beside: f32) -> (f32, f32) 
                 if anywhere { lo = fmax(lo, piece - edges); piece = edges }
                 for s in it.s0..it.s1 {
                     let sg = c.segs[s]
-                    if piece == 0.0 && !anywhere && sg.brk != 0 {
+                    let ends = sg.brk != 0 && sg.brk != 2
+                    if piece == 0.0 && !anywhere && ends {
                         closing = fmax(closing,sg.w - sg.sp)
                     }
                     piece += sg.w
@@ -1572,7 +1573,7 @@ pub fn Ctx.measure_lines(mut c: Ctx, b: u32, q: Ifc, beside: f32) -> (f32, f32) 
                         }
                         piece = 0.0
                         lo = fmax(lo, 0.0)
-                    } else if sg.brk != 0 {
+                    } else if ends {
                         if join_images && s + 1 == it.s1 && sg.sp == 0.0 && next_image(c,i+1,q.to) { continue }
                         lo = fmax(lo, piece - sg.sp + (if sg.brk == 3 { t.hyphen } else { 0.0 }))
                         if s + 1 == it.s1 && closing == 0.0 { closing = piece - sg.sp }
@@ -1607,6 +1608,7 @@ pub fn Ctx.measure_lines(mut c: Ctx, b: u32, q: Ifc, beside: f32) -> (f32, f32) 
                 tail = 0.0
                 if it.boundary && wraps_in(c, up) && !(join_images && (c.has(it.box,W_IMAGE) || next_image(c,i+1,q.to))) {
                     lo = fmax(lo, piece)
+                    closing = piece
                     piece = 0.0
                 }
             }
