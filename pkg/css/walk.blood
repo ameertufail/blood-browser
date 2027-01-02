@@ -613,6 +613,8 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
             }
             // Equal img attributes can have different source hints.
             let share = !(el.name == base.atom.IMG && doc.is_element(el.parent,base.atom.PICTURE))
+            // Attribute text alone cannot distinguish CSP-blocked markup from CSSOM writes.
+            if !doc.unstyled.is_empty() && doc.unstyled.contains(n.ix) { share = false }
             if e.explaining && !quick && !known {
                 let kind:u64 = if all || within.is_some() { 0 } else if heir { 3 } else if plan.forced.contains(n.ix) || alone && n == top || earlier_none(st,n) { 4 }
                     else if plan.lists.contains(doc.at(n).parent.ix) { 2 } else { 1 }

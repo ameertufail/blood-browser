@@ -202,7 +202,15 @@ test "collections run inside a script, its callbacks and its jobs" {
 
 /// A stack with exactly as much left as the guard keeps free, and one with a byte less.
 priv layer RoomyStack: jsjit.RunGenerated {
-    fn enter(code: jsjit.GeneratedEntry) -> Option<u64> { .None }
+    fn enabled() -> bool { false }
+    fn profiling() -> bool { false }
+    fn tuning() -> jsjit.Tuning { jsjit.Tuning {} }
+    fn generation() -> u64 { 0 }
+    fn stack_room() -> bool { true }
+    fn link(mut plan: jsjit.X64) -> u64 { 0 }
+    fn publish(bytes: [u8], launcher: bool) -> u64 { 0 }
+    fn reset() -> bool { false }
+    fn enter(generation: u64, mut regs: [js.Value], mut heap: [u64], fuel: u64, mut control: [u64], mut frames: [js.Frame], latin: [u8], wide: [u16]) -> u64 { 0 }
     fn resident_bytes() -> Option<u64> { .Some(1_048_576) }
     fn stack_left() -> Option<u64> { .Some(STACK_RESERVE) }
     fn native(mut rt: js.Runtime, module: u32, id: u32, base: u32, argc: u32) -> bool {
@@ -215,7 +223,15 @@ priv layer RoomyStack: jsjit.RunGenerated {
 }
 
 priv layer UsedStack: jsjit.RunGenerated {
-    fn enter(code: jsjit.GeneratedEntry) -> Option<u64> { .None }
+    fn enabled() -> bool { false }
+    fn profiling() -> bool { false }
+    fn tuning() -> jsjit.Tuning { jsjit.Tuning {} }
+    fn generation() -> u64 { 0 }
+    fn stack_room() -> bool { true }
+    fn link(mut plan: jsjit.X64) -> u64 { 0 }
+    fn publish(bytes: [u8], launcher: bool) -> u64 { 0 }
+    fn reset() -> bool { false }
+    fn enter(generation: u64, mut regs: [js.Value], mut heap: [u64], fuel: u64, mut control: [u64], mut frames: [js.Frame], latin: [u8], wide: [u16]) -> u64 { 0 }
     fn resident_bytes() -> Option<u64> { .Some(1_048_576) }
     fn stack_left() -> Option<u64> { .Some(STACK_RESERVE - 1) }
     fn native(mut rt: js.Runtime, module: u32, id: u32, base: u32, argc: u32) -> bool {

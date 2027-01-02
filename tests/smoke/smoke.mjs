@@ -39,6 +39,16 @@ const HANDLER = `onload="this.onload=null;this.rel='stylesheet'"`, LATE = [
 const KINDS = Buffer.from(`<!doctype html><meta charset=windows-1250><script src=/u.js?1 charset=utf-8></script><script src=/u.js?2></script><script src=/u.js?3 charset=nonsense></script>
 <script>new MutationObserver((l) => l.forEach((m) => m.addedNodes.forEach((n) => { if (n.id === 'off') n.type = 'text/later'; }))).observe(document, { childList: true, subtree: true })</script>
 <script id=off>r.push('ran')</script><script>r.push('end')</script>`, 'latin1');
+// Pages that start a download by themselves, or when their link is clicked.
+const THANKS = { script: `<script>location.href='/file'</script>`, refresh: `<meta http-equiv=refresh content='0;url=/file'>`, type: `<script>location='/zip'</script>`,
+  empty: `<script>location='/empty'</script>`, form: `<form method=post action=/file></form><script>document.forms[0].submit()</script>`,
+  bare: `<form method=post action=/destination></form>`,
+  submit: `<form method=post action=/file><input name=q value=1></form>`,
+  popup: `<script>var w = open('/file'); w.marker = 7</script>`,
+  both: `<iframe src=/file hidden></iframe><script>onload = () => location.href = '/zip'</script>`,
+  unload: `<a href=/destination>Go</a><script>addEventListener('unload', () => { void document.cookie; })</script>`,
+  repeat: `<a id=file href=/file>Download</a><a id=empty href=/empty>Empty</a><a id=go href=/destination>Go</a>`,
+  link: `<a href=/file>Get it</a>`, away: `<script>location='/dir/page.html'</script>` };
 const server = http.createServer((req, res) => {
   const send = (code, type, body, more = {}) => { res.writeHead(code, { 'content-type': type, ...more }); res.end(body); };
   if (req.url === `${base}/route`) send(200, 'text/html', '<p>proxy</p>');
@@ -67,6 +77,11 @@ const server = http.createServer((req, res) => {
   else if (req.url === '/never.js') setTimeout(() => send(200, 'text/javascript', ''), 15000).unref();
   else if (req.url === '/slow.css') setTimeout(() => send(200, 'text/css', 'body{background:rgb(1,2,3)}'), 400);
   else if (req.url === '/moved') send(302, 'text/plain', '', { location: '/nowhere' });
+  else if (req.url === '/destination') send(200, 'text/html', '<!doctype html><h1>Destination</h1>');
+  else if (req.url.startsWith('/thanks')) send(200, 'text/html', `<!doctype html><h1>Thank you</h1>${THANKS[req.url.slice(7)]}`);
+  else if (req.url === '/file') send(200, 'application/zip', 'PK', { 'content-disposition': 'attachment; filename=tool.zip' });
+  else if (req.url === '/zip') send(200, 'application/zip', 'PK');
+  else if (req.url === '/empty') { res.writeHead(204); res.end(); }
   else send(404, 'text/plain', 'no');
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -316,6 +331,62 @@ check('js: a text page wraps its lines whatever policy came with it', (await run
   `);
   check('js: fragment subtree observers follow moved children', moved.out.toString().trim() === '[1,1,0,2]', moved.out + moved.err);
     check('js: when time is up the rest of the document is still read, without its scripts', h.includes('Content') && h.includes('end') && !h.includes('ran'), h);
+  for (const how of ['script', 'refresh', 'type', 'empty', 'form']) {
+    const r = await run('text', `${base}/thanks${how}`);
+    check(`js: a page that starts a download is still read (${how})`, r.code === 0 && r.out.toString().trim() === 'Thank you'
+      && r.err.includes('instead of opening a download') === (how !== 'empty'), r.out + r.err);
+  }
+  const got = await run('eval', `${base}/thankslink`, '--actions', '[{"click":"a"},{"evaluate":"document.title=\'next\'"}]', '--script', 'document.title + document.links.length');
+  check('js: actions go on after a click that downloads', got.code === 0 && got.err.includes('instead of opening a download') && got.out.toString().trim() === '"next1"', got.out + got.err);
+  {
+    const seen = [];
+    const record = req => {
+      if (req.url !== '/destination') return;
+      const hit = { method: req.method, bytes: 0 };
+      seen.push(hit);
+      req.on('data', chunk => { hit.bytes += chunk.length; });
+    };
+    server.on('request', record);
+    const actions = [{ evaluate: 'document.forms[0].submit()' }, { evaluate: 'location.reload()' }];
+    const result = await run('text', `${base}/thanksbare`, '--actions', JSON.stringify(actions));
+    server.off('request', record);
+    check('js: reload repeats a POST even when the form had no successful controls',
+      result.code === 0 && result.out.toString().trim() === 'Destination' && seen.length === 2
+      && seen.every(hit => hit.method === 'POST' && hit.bytes === 0), JSON.stringify(seen) + result.err);
+  }
+  for (const path of ['/file', '/empty']) {
+    const seen = [];
+    const record = req => seen.push(req.method + ' ' + req.url);
+    server.on('request', record);
+    const actions = [{ evaluate: `document.forms[0].action='${path}';document.forms[0].submit()` }, { evaluate: 'location.reload()' }];
+    const kept = await run('text', `${base}/thankssubmit`, '--actions', JSON.stringify(actions));
+    server.off('request', record);
+    check(`js: reload does not replay a POST to ${path} that kept the page`, kept.code === 0 && kept.out.toString().trim() === 'Thank you'
+      && seen.join() === `GET /thankssubmit,POST ${path},GET /thankssubmit`, seen + ' ' + kept.err);
+  }
+  const popup = await run('eval', `${base}/thankspopup`, '--wait-until', 'networkidle', '--script', 'w.location.href + "|" + w.marker');
+  check('js: a popup keeps its blank window on a first download', popup.code === 0 && popup.out.toString().trim() === '"about:blank|7"' && popup.err.includes('instead of opening a download'), popup.out + popup.err);
+  const both = await run('text', `${base}/thanksboth`);
+  check('js: frame and top-level downloads leave the page readable', both.code === 0 && both.out.toString().trim() === 'Thank you' && both.err.includes('instead of opening a download'), both.out + both.err);
+  const away = await run('eval', `${base}/thanksaway`, '--script', 'location.pathname + "|" + document.referrer + "|" + history.length');
+  check('js: a page that leaves for another still does', away.out.toString().trim().startsWith(`"/dir/page.html|${base}/thanksaway|`), away.out + away.err);
+  const unload = await runWith({ BLOOD_LOAD_TRACE: "1" }, 'text', `${base}/thanksunload`, '--actions', '[{"click":"a"}]', '--json', '--timings');
+  const result = JSON.parse(unload.out.toString() || '{}');
+  const events = Object.keys(result.timings ?? {}).filter(k => k.includes('.document-')).map(k => k.split('.')[2]);
+  const destination = events.slice(events.indexOf('document-done') + 1);
+  check('js: unload cookie read preserves destination response order', unload.code === 0 && result.content?.trim() === 'Destination'
+    && /^document-head (document-data )+document-done$/.test(destination.join(' ')), events + ' ' + result.content + unload.err);
+  // More than MAX_REFRESHES responses that leave the document in place.
+  const clicks = Array.from({ length: 12 }, (_, i) => ({ click: i % 2 ? '#empty' : '#file' }));
+  const requests = [];
+  const record = req => requests.push(req.url);
+  server.on('request', record);
+  const next = await run('text', `${base}/thanksrepeat`, '--actions', JSON.stringify([...clicks, { click: '#go' }]));
+  server.off('request', record);
+  check('js: downloads and 204s leave room for navigation', next.code === 0 && next.out.toString().trim() === 'Destination'
+    && requests.filter(url => url === '/file' || url === '/empty').length === clicks.length, requests + ' ' + next.out + next.err);
+  const file = await run('text', `${base}/file`);
+  check('js: asking for a download itself is an error', file.code === 6 && file.err.includes('a download, not a page'), file.out + file.err);
   for (let i = 0; i < LATE.length; i++) {
     const r = await run('eval', `${base}/late${i}`, '--script', 'getComputedStyle(document.body).backgroundColor');
     check(`js: a style applied by its preload's load event, ${i + 1}`, r.out.toString().trim() === '"rgb(1, 2, 3)"', r.out + r.err);
@@ -359,9 +430,97 @@ if (process.platform === 'win32') {
   const saved = await run('run', `${dir}/saved.js`, '--allow-private-networks');
   check('run: a saved script', saved.code === 0 && saved.out.toString().trim() === '{"first":"first"}', saved.out + saved.err);
 }
+if (process.argv.includes('--js')) {
+  // Exercise automatic redirects in the CLI, not DevTools' manual redirect path.
+  const redirects = [301, 302, 303, 307, 308];
+  const hits = [];
+  const replay = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    res.setHeader('Content-Type', 'text/html');
+    // Match exact routes and build responses only from fixture constants.
+    for (const status of redirects) {
+      if (req.url === `/form/${status}`) {
+        return res.end(`<form method=post action="/via/${status}"><input name=q value=1></form><script>document.forms[0].submit()</script>`);
+      }
+      if (req.url === `/via/${status}`) {
+        res.writeHead(status, { Location: '/answer', 'Referrer-Policy': 'no-referrer' });
+        return res.end();
+      }
+    }
+    if (req.url !== '/answer') return res.end();
+    hits.push([req.method, body, req.headers['content-type'] || '', req.method === 'POST' ? req.headers.referer || '' : '']);
+    res.end(hits.length === 1 ? '<script>location.reload()</script>' : '<p>done</p>');
+  });
+  await new Promise(resolve => replay.listen(0, '127.0.0.1', resolve));
+  for (const status of redirects) {
+    hits.length = 0;
+    const result = await run('text', `http://127.0.0.1:${replay.address().port}/form/${status}`);
+    const expected = status >= 307 ? ['POST', 'q=1', 'application/x-www-form-urlencoded', ''] : ['GET', '', '', ''];
+    check(`js: reload after POST through ${status} repeats the final request`,
+      result.code === 0 && result.out.toString().trim() === 'done' &&
+      JSON.stringify(hits) === JSON.stringify([expected, expected]), JSON.stringify(hits) + result.err);
+  }
+  replay.close();
+}
 await workerCleanup(bin, check);
 await depth(bin, check);
+await checkTemporalZone({ TZ: 'JST-9DST-10,M3.2.0,M11.1.0' }, 21);
 if (process.argv.includes('--js')) await registers(bin, check);
+async function checkTemporalZone(env, hour) {
+  const script = `
+    const f = new Intl.DateTimeFormat('en-US', {hour:'numeric', minute:'2-digit', hourCycle:'h23'});
+    const ms = 1768478400000;
+    function view(a, b) {
+      return [f.format(a), f.formatToParts(a).map(p => p.value).join(''), f.formatRange(a, b)];
+    }
+    const instant = t => Temporal.Instant.fromEpochMilliseconds(t);
+    const plain = h => new Temporal.PlainDateTime(2026, 1, 15, h);
+    [view(new Date(ms), new Date(ms + 3600000)), view(instant(ms), instant(ms + 3600000)), view(plain(12), plain(13))]
+  `;
+  const r = await runWith(env, 'eval', 'data:text/html,x', '--script', script);
+  const expected = h => [`${h}:00`, `${h}:00`, `${h}:00 – ${h + 1}:00`];
+  check(`tz: Date and Instant use ${env.TZ} rules, PlainDateTime stays local`,
+    r.code === 0 && r.out.toString().trim() === JSON.stringify([expected(hour), expected(hour), expected(12)]), r.err || r.out);
+}
+
+// Named time zones from a relocated zoneinfo tree: TZDIR is read before the standard roots
+// (#755). The fixture copies Europe/London in as America/New_York, so a January date that
+// formats with an hour offset proves the bytes came from TZDIR, not the system tree.
+const zoneSrc = '/usr/share/zoneinfo/Europe/London';
+if (fs.existsSync(zoneSrc)) {
+  const zones = path.join(dir, 'zoneinfo');
+  fs.mkdirSync(path.join(zones, 'America'), { recursive: true });
+  fs.writeFileSync(path.join(zones, 'America', 'New_York'), fs.readFileSync(zoneSrc));
+  await checkTemporalZone({ TZDIR: zones, TZ: 'America/New_York' }, 12);
+  const tzRun = (args) => new Promise((resolve) => {
+    const p = spawn(bin, args, { timeout: 20000, env: { ...process.env, TZDIR: zones } }), out = [], err = [];
+    p.stdout.on('data', (d) => out.push(d)); p.stderr.on('data', (d) => err.push(d));
+    p.on('close', (code, signal) => resolve({ code, signal, out: Buffer.concat(out), err: Buffer.concat(err).toString() }));
+  });
+  const z = await tzRun(['eval', 'data:text/html,x', '--timezone', 'America/New_York', '--script',
+    "Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: 'numeric' }).format(1768478400000)"]);
+  const t = z.out.toString();
+  // London in its zone says 12:00 PM at that moment; a system New_York would say 7:00 AM.
+  check('tz: named zone read from a relocated TZDIR before the system tree',
+    z.code === 0 && t.includes('12:00') && !t.includes('7:00'), `${t}${z.err}`);
+  // The alternate name reaches the same fixture by spelling resolution, not by
+  // falling back to the system tree: the fixture has no US/Eastern at all.
+  const za = await tzRun(['eval', 'data:text/html,x', '--timezone', 'US/Eastern', '--script',
+    "Intl.DateTimeFormat('en-US', { timeZone: 'US/Eastern', hour: 'numeric', minute: 'numeric' }).format(1768478400000)"]);
+  const ta = za.out.toString();
+  check('tz: an alternate name keeps reading from the relocated TZDIR',
+    za.code === 0 && ta.includes('12:00') && !ta.includes('7:00'), `${ta}${za.err}`);
+  // The only alternate spelling can itself be an index link.
+  fs.renameSync(path.join(zones, 'America', 'New_York'), path.join(zones, 'Local'));
+  fs.writeFileSync(path.join(zones, 'tzdata.zi'), 'L Local US/Eastern\n');
+  const linked = await tzRun(['eval', 'data:text/html,x', '--timezone', 'America/New_York', '--script',
+    'new Date(1768478400000).getTimezoneOffset()']);
+  check('tz: an alternate spelling can be an index link in TZDIR',
+    linked.code === 0 && linked.out.toString().trim() === '0', linked.err);
+} else {
+  console.log('skip tz: no /usr/share/zoneinfo/Europe/London to build the fixture from');
+}
 server.close(); fs.rmSync(dir, { recursive: true });
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
