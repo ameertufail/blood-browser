@@ -42,6 +42,7 @@ priv fn slide_index(mut e:Engine, next:[Sheet]) -> Vec<u32> {
         slide_named(mut e.index.classes,positions.view_of())
         slide_named(mut e.index.ids,positions.view_of())
         slide_named(mut e.index.tags,positions.view_of())
+        slide_named(mut e.index.attrs,positions.view_of())
         slide_bucket(mut e.index.other,positions.view_of())
     }
     kept

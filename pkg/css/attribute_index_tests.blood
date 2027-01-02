@@ -1,0 +1,205 @@
+namespace css
+
+/// The selectors that, each in a sheet of its own, give their style to other elements than a DOM query finds.
+priv fn unlike_query(mut d:dom.Document, selectors:[str]) -> Vec<str> {
+    let out:Vec<str> = []
+    for text in selectors {
+        let list = (try parse_selector(text)).ok() ?? SelectorList.empty()
+        let e = Engine.new(Media {})
+        e.set_sheets([parse_sheet("$text { order:3 }", "")])
+        let st = e.style_all(mut d)
+        let n = d.next_in(d.root,d.root)
+        while n.is_some() {
+            if d.at(n).kind is .Element && (computed_text(st,n,.None,"order") == "3") != matches(d,n,list) {
+                out.push("$text at ${n.ix}")
+            }
+            n = d.next_in(n,d.root)
+        }
+    }
+    out
+}
+
+test "rules with nothing but an attribute aren't tried on every element" {
+    let e = Engine.new(Media {})
+    let before = e.index.other.len()
+    let text = ""
+    for i in 0..300 { text.push("[data-kind=k$i] { order:$i }") }
+    e.set_sheets([parse_sheet(text, "")])
+    assert e.index.other.len() == before
+    e.set_sheets([parse_sheet("[a] {order:1} [a^=x] {order:1} [a=x i] {order:1} [type=x] {order:1} [b][a=x] {order:1} main [a]:hover {order:1}", "")])
+    assert e.index.other.len() == before
+    // Several attributes of an element can be meant, or none of its own.
+    e.set_sheets([parse_sheet("[*|a] {order:1} [aB=x] {order:1} :not([a]) {order:1} :is([a=x]) {order:1} [a]::slotted(b) {order:1} :host([a]) {order:1}", "")])
+    assert e.index.other.len() == before + 6
+}
+
+test "a rule for one value of an attribute is listed under that value" {
+    let e = Engine.new(Media {})
+    let before = e.index.attrs.len()
+    let text = ""
+    for i in 0..300 { text.push("[data-kind=k$i] { order:$i }") }
+    e.set_sheets([parse_sheet(text, "")])
+    assert e.index.attrs.len() == before + 300
+    // By name for the other operators, and where the value isn't compared as it is written.
+    e.set_sheets([parse_sheet("[a] {order:1} [a^=x] {order:1} [a=x i] {order:1} [b][a=x] {order:1} [type=x] {order:1} [type=x s] {order:1}", "")])
+    assert e.index.attrs.len() == before + 4
+    for (name,want) in [("a",3u64),("type",1),("b",0),("a x",1),("type x",1)] {
+        let found:u64 = 0
+        if e.index.attrs.get_view(name) is .Some(rs) { found = rs.len() }
+        assert found == want
+    }
+}
+
+test "indexed attribute rules match what a query finds" {
+    let d = html.parse(std.bytes.of_str("""
+    <!doctype html><main lang=en-US data-a=one data-b="one two" DATA-C=One type=TEXT><p data-a=One data-b=two class=x id=y></p>
+    <input type=text data-a="" checked><input TYPE=Text data-a><b data-a="one " data-b=one-two hidden></b>
+    <svg viewBox="0 0 1 1" type=text data-a=one><use href="#a" xlink:href="#b"/><use xlink:href="#a"/><g type=TEXT></g></svg></main>
+    """), html.Options {})
+    assert unlike_query(mut d, ["[data-a]", "[data-a=one]", "[data-a=One]", "[data-a='']", "[data-a='one ']", "[data-a=one i]", "[data-a=ONE s]", "[data-a=none]",
+        "[DATA-A=one]", "[data-c]", "[data-c=One]", "[data-c=one]", "[data-b~=two]", "[data-b|=one]", "[data-b^=one]", "[data-b$=two]", "[data-b*='e t']", "[data-b*='']",
+        "[type=text]", "[type=TEXT]", "[type=text s]", "[type=TEXT s]", "[type=text i]", "[checked]", "[hidden]", "[lang|=en]", "[class=x]", "[id=y]", "[class]",
+        "[viewBox]", "[viewbox]", "[href]", "[href='#a']", "[href='#b']", "[*|href='#a']", "[*|href='#b']", "[|href='#a']",
+        "[data-a=one][data-b='one two']", "[data-b][data-a=one]", "[data-a][data-a=one]", "[data-a=one][data-a=One]", "[data-a=one][viewBox]", "[data-missing][data-a=one]",
+        "main [data-a]", "main > [data-a=One]", "p ~ [data-a='']", "body [data-a=one]", "[data-a]:first-child", "[data-a=one]:not([data-b])", "[data-a]:has([href])",
+        "*[data-a=one]", "p[data-a=One]", ".x[data-a=One]", ":is([data-a=one],[data-b=two])", "[data-a]:is(p,b)"]) == []
+}
+
+test "a name or value that holds what stands between them isn't mistaken for another" {
+    let d = dom.Document.new()
+    let n = d.create_element("p")
+    d.append(d.root,n)
+    d.set_attr(n,d.atoms.intern("a b"),"c")
+    let other = d.create_element("p")
+    d.append(d.root,other)
+    d.set_attr(other,d.atoms.intern("a"),"b c")
+    assert unlike_query(mut d, ["[a\\ b=c]", "[a='b c']", "[a\\ b]", "[a]", "[a=b]"]) == []
+}
+
+test "indexed attribute rules keep their order, conditions and pseudo-elements" {
+    let d = html.parse(std.bytes.of_str("<!doctype html><body data-a=1 data-b=2><p data-a=1 data-b=2></p><p data-b=2 data-a=1></p><p data-b=2 hidden></p>"), html.Options {})
+    let p = query(d,d.root,parse_selector("p")?,false)
+    let e = Engine.new(Media {})
+    e.set_sheets([parse_sheet("""
+    [data-b='2'] { order:1 } [data-a='1'] { order:2; padding-left:2px } [data-b] { order:3 } * { padding-left:1px; order:9 }
+    [data-a='1'], [data-b='2'] { flex-grow:4 }
+    [data-a='1']::before { content:'x'; order:7 }
+    @scope ([data-a='1']) to ([hidden]) { [data-b='2'] { flex-shrink:5 } }
+    @media (max-width:1px) { [data-a='1'] { order:8 } }
+    """, "")])
+    let st = e.style_all(mut d)
+    for n in [p[0],p[1]] {
+        assert computed_text(st,n,.None,"order") == "3"
+        assert computed_text(st,n,.None,"padding-left") == "2px"
+        assert computed_text(st,n,.None,"flex-grow") == "4"
+        assert computed_text(st,n,.None,"flex-shrink") == "5"
+        assert computed_text(st,n,.Before,"order") == "7"
+    }
+    assert computed_text(st,p[2],.None,"order") == "3"
+    assert computed_text(st,p[2],.None,"padding-left") == "1px"
+    assert computed_text(st,p[2],.None,"flex-shrink") == "1"
+    assert computed_text(st,p[2],.None,"display") == "none"
+}
+
+test "indexed attribute rules stay in their tree" {
+    let d = dom.Document.new()
+    let host = d.create_element("x-box")
+    let kind = d.atoms.intern("data-kind")
+    d.append(d.root,host)
+    d.set_attr(host,kind,"k")
+    let light = d.create_element("b")
+    d.set_attr(light,kind,"k")
+    d.append(host,light)
+    let root = d.create_shadow(host,0)
+    let style = d.create_element("style")
+    d.append(root,style)
+    d.append(style,d.create_text("[data-kind=k] { order:5 } [data-kind] { padding-left:5px } :host([data-kind=k]) { flex-grow:5 } ::slotted([data-kind=k]) { flex-shrink:5 }"))
+    let slot = d.create_element("slot")
+    d.append(root,slot)
+    let inner = d.create_element("i")
+    d.set_attr(inner,kind,"k")
+    d.append(root,inner)
+    let e = Engine.new(Media {})
+    e.set_sheets([parse_sheet("[data-kind=k] { order:2 }", "")])
+    let st = e.style_all(mut d)
+    for (n,order,left,grow,shrink) in [(host,"2","0px","5","1"),(light,"2","0px","0","5"),(inner,"5","5px","0","1")] {
+        assert computed_text(st,n,.None,"order") == order
+        assert computed_text(st,n,.None,"padding-left") == left
+        assert computed_text(st,n,.None,"flex-grow") == grow
+        assert computed_text(st,n,.None,"flex-shrink") == shrink
+    }
+}
+
+test "indexed attribute rules follow changes of the document and the sheet" {
+    for quirks in [false,true] {
+        let d = html.parse(std.bytes.of_str(if quirks { "<p data-kind=a></p>" } else { "<!doctype html><p data-kind=a></p>" }), html.Options {})
+        let p = query(d,d.root,parse_selector("p")?,true)[0]
+        let kind = d.atoms.intern("data-kind")
+        let e = Engine.new(Media {})
+        e.set_sheets([parse_sheet("[data-kind=a] { order:1 } [data-kind=A] { order:2 } [data-kind=b] { order:3 }", "")])
+        let st = e.style_all(mut d)
+        d.log_mutations = true
+        assert computed_text(st,p,.None,"order") == "1"
+        for (value,want) in [("A","2"),("b","3"),("B","0"),("a","1")] {
+            d.set_attr(p,kind,value)
+            e.restyle(mut d,mut st)
+            assert computed_text(st,p,.None,"order") == want
+        }
+        d.remove_attr(p,kind,.None)
+        e.restyle(mut d,mut st)
+        assert computed_text(st,p,.None,"order") == "0"
+        d.set_attr(p,kind,"c")
+        e.restyle(mut d,mut st)
+        let more = parse_sheet("[data-kind=c] { order:4 }", "")
+        e.append_rules(0,move more.rules,move more.at_rules)
+        e.restyle(mut d,mut st)
+        assert computed_text(st,p,.None,"order") == "4"
+    }
+}
+
+test "indexed attribute rules keep their order when sheets come and go around theirs" {
+    let d = html.parse(std.bytes.of_str("<!doctype html><p data-kind=a></p>"), html.Options {})
+    let p = query(d,d.root,parse_selector("p")?,true)[0]
+    let sheets:Vec<Sheet> = []
+    for i in 1u64..5 {
+        let sh = parse_sheet("[data-kind=a] { order:$i } [data-kind] { flex-grow:$i }","")
+        sh.edition = i
+        sheets.push(move sh)
+    }
+    let e = Engine.new(Media {})
+    e.set_sheets([sheets[1].clone(),sheets[3].clone()])
+    let st = e.style_all(mut d)
+    let orders:Vec<Vec<u64>> = [[0,1,3],[1,3,2],[3,1],[1,0,2],[0],[2,0]]
+    for order in orders {
+        let next:Vec<Sheet> = []
+        for i in order { next.push(sheets[i].clone()) }
+        // The last sheet wins.
+        let want = "${order[order.len() - 1] + 1}"
+        e.set_sheets(move next)
+        e.restyle(mut d,mut st)
+        assert computed_text(st,p,.None,"order") == want
+        assert computed_text(st,p,.None,"flex-grow") == want
+    }
+    assert e.removed_sheets != 0
+}
+
+test "a long list for one attribute drops only the rules that can't match" {
+    let d = html.parse(std.bytes.of_str("<!doctype html><main></main>"), html.Options {})
+    let top = query(d,d.root,parse_selector("main")?,true)[0]
+    let kind = d.atoms.intern("data-kind")
+    let last = top
+    for _ in 0..300 {
+        last = d.create_element("p")
+        d.set_attr(last,kind,"k")
+        d.append(top,last)
+    }
+    d.append(last,d.create_element("b"))
+    let text = "main > [data-kind=k]:has(b) { order:1 } main [data-kind^=k] { padding-left:1px }"
+    for i in 0..40 { text.push("[data-kind=k]:has(.absent$i) { order:2 } .absent$i [data-kind^=k] { padding-left:2px }") }
+    let e = Engine.new(Media {})
+    e.set_sheets([parse_sheet(text, "")])
+    let st = e.style_all(mut d)
+    assert computed_text(st,last,.None,"order") == "1"
+    assert computed_text(st,d.at(last).prev,.None,"order") == "0"
+    assert computed_text(st,last,.None,"padding-left") == "1px"
+}

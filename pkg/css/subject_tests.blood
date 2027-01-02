@@ -11,7 +11,7 @@ test "index mandatory top-layer flags on the subject but not inside negations or
     :modal { width:44px }
     :popover-open { height:45px }
     :not(:fullscreen) { padding:2px }
-    :modal [title] { padding:1px }
+    :modal :not([title]) { padding:1px }
     ""","")])
     let st = e.style_all(mut d)
     let flags:Vec<u32> = []
@@ -29,7 +29,7 @@ test "the universal bucket can reject a bare subject but keeps state and attribu
     let x = d.create_element("main")
     d.append(d.root,x)
     let e = Engine.new(Media {})
-    e.set_sheets([parse_sheet("[data-live]{width:17px} :modal{height:3px} .outer [data-item]{height:10px}","")])
+    e.set_sheets([parse_sheet("[*|data-live]{width:17px} :modal{height:3px} .outer [*|data-item]{height:10px}","")])
     let _ = e.style_all(mut d)
     let gate = bucket_gate(e.index.other.view_of())
     assert !possible_bucket(gate,0,0,PathFilter {})
