@@ -98,10 +98,19 @@ routines, without a reset. Three successive publication failures stop
 compilation in that heap until a new generation.
 
 The driver compares generations before entry and forgets targets, descriptors,
-stubs, decoded words and trials on a change. Formerly published functions
+stubs, blind-call bits and trials on a change. Formerly published functions
 are one event from reheating. A refused function stops requesting compilation:
 only a published function gets HEAT_DONE. A thread without the owner's
 nonzero generation cannot publish or enter.
+
+On Linux, after unlinking a function, the driver can return its private
+whole pages with MADV_DONTNEED. The owner records the exact entry offset
+and whole-page count only after sealing a linked body. Two such bodies
+cannot start on the same page. Discard requires the same idle owner,
+live generation and exact recorded entry. It does not change permissions,
+rewind the allocator or reuse a virtual address. Shared edges, stubs and
+realm routines stay until reset. Generated calls reload the live target;
+no return into the discarded body is pending at this boundary.
 
 A process that begins another page or job (`cdp_page`, `worker_main`) resets the
 arena too, so that no code of another browser context stays mapped. Navigation
@@ -132,7 +141,7 @@ handoff to the driver leaves a live frame and returns EMPTY. This
 internal sentinel cannot be a JavaScript value, not even undefined:
 hot and full returns, promise suspension and yield reject it as an
 activation result when the tier is enabled. A side exit uses the
-predecoded operands or gives the PC back to the interpreter. Actual
+operands at that PC or gives the PC back to the interpreter. Actual
 throws pass through the original unwind_frames handler search. Coverage
 recording uses ordinary dispatch. Interpreter-only and cold cases include
 resumable functions, cross-realm activations and switch tables. Merely
@@ -171,7 +180,7 @@ calls `forget_tier` for this heap. Even retained callers must warm up again.
 This discards the PC targets, call descriptors, trials, shared routines
 and built-in identities, without resetting another heap's arena. Clear the
 lookup table too: top-level names use unit numbers, not a shape epoch.
-Clear decoded instructions with the target table, and reset the
+Clear blind-call bits with the target table, and reset the
 function heat and both birth words even for a closure never compiled.
 
 No collector can run in the launcher. On leaving it, the driver restores
@@ -215,24 +224,51 @@ remaining fuel below. Debt goes in as zero and is preserved on exit.
 No slice borrow survives a poll, callback, exception or collection.
 
 Runtime.tier is packed to fit the Blood access-analysis budget. Rows: the
-control row; decoded instructions (three words each: word and a, b and
-c, opcode and next PC); compile time of the running trial, when profiling.
-The control row has the control words, then from word 44 four counters per
-function (native bytecodes and side exits of this window, native calls in,
-trials), then eight descriptor words per function (start/regs,
-first_site/prefix, realm/mode, constructor shape, spill offset, prototype, new
-object header, flags: 1 for having called a script function through the
-driver, 2 for a constructor that is not derived), then a native address per bytecode position.
+control row, the call-slot index, trial times (profiling only), common routines
+and built-ins, then the publication traffic count for this generation.
+That last row also has a bitmap through the last call compiled blind.
+There are no per-function operand rows. A step copies its narrow or wide
+instruction from live bytecode before permitting any callbacks. A RET
+returns RSI in place of the consumed entry target; the corresponding
+register in the stack is still live.
+
+Starting at word 46, each lowered function gets a stable slot: four
+counters (work, avoided boundaries, exit cost, trials with flags) followed
+by eight descriptor words (start/regs, first_site/prefix, realm/mode,
+constructor shape, spill offset, prototype, new object header, flags).
+Retirement clears the descriptor but preserves the slot for reheating:
+another compiled function may still refer to the counters by index.
+A link compiled before the callee had a slot looks it up only after
+checking the live PC target. An address reset recycles the whole pool.
+
+After the slots: a count of slots used, a PC directory, then one word
+per function number up to the directory capacity (zero for absent, else
+the descriptor's index). Call feedback grows backwards from the direct
+transfer count immediately before the target table. The regions grow
+independently. No address into the control row survives an entry.
+
+Adding an absolute PC to directory entry PC >> 6 (modulo 2⁶⁴) gives the
+target's word index. Absent pages share 64 zeros at the data origin.
+Up to half a chunk of addresses, maintain a contiguous prefix following
+those zeros; beyond that allocate pages only for published ranges. The
+early stubs check prefix bounds and can continue into the sparse part;
+stubs first published on large programs need only the directory path.
+Storage changes do not force earlier publication or refresh. A resize
+rebases the directory; allocated pages retain their index relative to
+the data origin. Direct arms can use that index but must always load
+the live target. Change the templates in bench/js/abi and regenerate
+frames.blood if changing the directory layout.
 The constants TW_*, TF_* and TD_* in tier_driver.blood name them.
 
 | Word | Meaning |
 |---|---|
-| 0, 35 | number of native addresses, and the word they begin at |
-| 34, 33 | number of functions, and the word their descriptors begin at |
+| 0, 35 | exclusive PC limit, and PC directory origin |
+| 34, 33 | function directory capacity and origin |
+| 44, 45 | target data origin, exclusive flat-prefix PC limit |
 | 1, 2 and 42, 43 | inner and outer deferred handler: owner depth and PC+1, saved environment. The outer pair is used only while the inner one is |
 | 3 to 7 | relative frame depth, stack top, stack limit, handler depth, global |
 | 8, 9, 10 | call mode, native calls, native returns |
-| 11, 12, 13 | entry base, entry target, exit PC |
+| 11, 12, 13 | entry base, entry target (return value on RET, native window on 0x81), exit PC |
 | 14, 15 | epoch, realm |
 | 16, 17, 32 | call stub, return stub, launcher generation |
 | 18, 19 | bump and its end |
@@ -245,20 +281,43 @@ The constants TW_*, TF_* and TD_* in tier_driver.blood name them.
 | 39 | the policy that every entry reads: cost of an exit, window, profiling |
 | 41 | native bytecodes of closed windows |
 
-The driver writes what an entry needs in one go and enters again after a side
-exit without validating again while the activation stays the same: a new
-generation, a function given up or coverage recording show as a missing
-target. The frequent exits are run by tier_step from the decoded operands, by
-the functions the interpreter's arms use; the rest run one instruction of the
-dispatch loop. Counters are moved to the page's statistics when
+### Crossing the driver boundary
+
+A fresh ordinary activation at the return floor can run directly from
+`dispatch`. Publication supplies the target table, generation, realm,
+and a heat state of DONE. When a step has had to call script, the state
+becomes SPARES; use the full driver from then on. Both states reset with
+the generation. No entry address lives in a frame or survives a callback.
+
+The direct path exposes exactly one frame with depth one. The call stub
+therefore fails its capacity check and the return stub takes the floor
+exit. Neither can use the native call limit, realm or global. The launcher
+still gets the current frame base, top, epoch, handlers, fuel, allocation
+range, all slices and a freshly looked-up PC target. The C permission
+and generation gate and poisoned launcher are the same as for the driver.
+Profiling, exit stress, coverage and unusual frame states take the ordinary path.
+
+On RET the stub puts RSI in the already consumed target slot. For a plain
+floor return with unchanged bump and no deferred handler, count the return,
+restore fuel, pop the frame and take that value. There is no trial miss,
+no return into another activation, no code address to resolve and no GC
+between the return and the read. All other successful entries hand the actual
+packet to `tier_dispatch` **without replay**. It first publishes generated
+state and recovers pending handlers, as for any other exit. A new generation,
+a function given up or coverage recording still prevents re-entry. Frequent exits are run by tier_step from the
+bytecode itself, by the functions the interpreter's arms use; the rest return to the
+interpreter at the exit PC. Counters are moved to the page's statistics when
 Blood.getJitStats or CLI timings ask, and before a heap is parked or discarded.
 
 The attempts word is written **per block entered, not per bytecode**: when a call
-enters the function (at the bytecode after the copied arguments, which every
-call passes) and at each loop back-edge. Each adds about the number of
+enters the function (at the bytecode after the copied arguments, or
+by the caller on its behalf if the direct entry copies past that point) and at each loop back-edge. Each adds about the number of
 bytecodes of its block, at the cost of adding one (`BLOCK_LENGTHS` in
 baseline.blood), because judge_trial compares what bytecodes save with what
-exits cost.
+exits cost. A backedge adds the length of the loop, up to 100 operations,
+including forward branches not taken but excluding operand words and
+switch tables. Entry uses the larger of half the function's remaining
+words and its initial straight-line bytecode count, capped at 60.
 With `BLOOD_JS_JIT=profile` the word counts every bytecode as it used to,
 since the profile divides by it and subtracts exits from it.
 
@@ -365,7 +424,7 @@ nothing above. `poison=1` in BLOOD_JS_TIER makes the launcher copy the arguments
 addresses, so code that still expects an argument there faults. Both differential harnesses set it, and fail if no
 compiled code ran.
 
-The regions of the control row end where the last compiled function needed them. A function number or bytecode position
+The regions of the control row can be shorter than the full program. A function number or bytecode position
 that does not come from code that just ran is compared with TW_FUNCS or TW_TARGETS before it is an index: `descriptor`
 and `target_word` in the driver, both stubs, and `selfhost_published`.
 

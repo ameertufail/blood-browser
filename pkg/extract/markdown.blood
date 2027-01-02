@@ -81,8 +81,8 @@ priv fn markdown_with(doc: dom.Document, styles: Option<view css.Styles>, o: Opt
         shared = .Some(std.mem.replace(mut k.w.base, Base {}))
         return ""
     }
-    let top = if o.main_only { main_node(doc, styles, root, k.tags, k.known) } else { root }
-    k.prune = o.main_only && top != root
+    let (top, prune) = if o.main_only { main_node(doc, styles, root, k.tags, k.known) } else { (root, false) }
+    k.prune = prune
     if k.prune { k.keep = main_path(doc, styles, k.tags, k.known) }
     if o.links { hang_links(mut k, doc, styles) }
     walk(mut k, doc, styles, top)

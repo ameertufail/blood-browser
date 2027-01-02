@@ -7,6 +7,7 @@ priv layer Willing: jsjit.RunGenerated {
     fn generation() -> u64 { 1 }
     fn stack_room() -> bool { true }
     fn reset() -> bool { false }
+    fn discard(generation:u64, entry:u64) {}
     fn profiling() -> bool { false }
     fn link(mut plan: jsjit.X64) -> u64 { 0 }
     fn publish(bytes: [u8], launcher: bool) -> u64 { 0 }
@@ -49,7 +50,7 @@ test "refused publication stops heating and a failed reset stops retries" {
 test "unknown exit reasons cannot change generation, stress or failure policy" {
     let c = Vec.filled<u64>(TW_FUNCTIONS + TF_WORDS,0)
     for reason in 5u64..8 {
-        let _ = read_exit(mut c,reason,0,1)
+        let _ = read_exit(mut c,0,reason,1)
     }
     assert c[TW_GENERATION] == 0 && c[TW_STRESS] == 0 && c[TW_FAILURES] == 0
 }

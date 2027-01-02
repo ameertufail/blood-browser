@@ -696,10 +696,10 @@ priv fn selfhost_call(mut rt: Runtime, f: Value, at: u32, argc: u32, dst: u32) -
     true
 }
 
-/// Whether function `n` was compiled and given up, for some time.
+/// Whether function `n` was refused or is cooling down.
 priv fn given_up(rt: Runtime, n: u32) -> bool needs { jsjit.RunGenerated } {
     let left = rt.funcs[n].heat
-    left < HEAT_NEVER && left.to_u64() > jsjit.RunGenerated.tuning().heat
+    left == HEAT_NEVER || (left < HEAT_NEVER && left.to_u64() > jsjit.RunGenerated.tuning().heat)
 }
 
 /// Whether compiled code can call function `n` without leaving.
@@ -714,8 +714,8 @@ priv fn selfhost_suits(rt: Runtime, f: Value) -> bool needs { jsjit.RunGenerated
     let n = rt.hidden(f, 0).ix()
     let info = rt.funcs[n]
     if info.async_fn || info.generator || rt.units[info.unit].realm != rt.realm || given_up(rt, n) { return false }
-    // A refused function stops heating. DONE means it has a published plan.
-    info.heat != HEAT_NEVER && (info.heat != HEAT_DONE || tier_callable(rt, n))
+    // DONE: its turn has come, and it was compiled.
+    info.heat < HEAT_SPARES || tier_callable(rt, n)
 }
 
 /// Shorter arrays don't make up for the ways in and out of the compiled sort.
@@ -802,7 +802,9 @@ priv fn selfhost_op(mut rt: Runtime, frame: Frame, op: u32, x: Value, b: u32, c:
             // Longer than arrays get a list for at once, it still needs one.
             if n > 0 && rt.elems(v.ix()) == 0 { let list = rt.new_list(n); set_elems(mut rt, v.ix(), list) }
             let list = rt.elems(v.ix())
-            for i in 0u32..n { rt.list_set(list, i, UNDEFINED) }
+            let start = list.to_u64()+1
+            let slots = rt.heap.items.slice_mut(start,start+n.to_u64())
+            for i in 0..slots.len() { slots[i] = UNDEFINED.bits }
             v
         }
         SH_NUMBER => Value.num(rt.to_number(o)?)
@@ -824,9 +826,19 @@ priv fn selfhost_op(mut rt: Runtime, frame: Frame, op: u32, x: Value, b: u32, c:
             let n = rt.array_len(a.ix())
             let size = x.ix()
             let list = free_list(rt, o, n.to_u64())
+            // The scratch array is private and dense. Copy the
+            // sorted prefix in one move when free_list proves the
+            // receiver needs neither hooks nor growth.
+            if list != 0 {
+                let start = list.to_u64()+1
+                let from = rt.elems(a.ix()).to_u64()+1
+                let keep = std.num.min(size,n).to_u64()
+                rt.heap.copy_within(start,from,keep)
+                for i in keep..n.to_u64() { rt.heap[start+i] = EMPTY.bits }
+                return x
+            }
             for i in 0u32..n {
                 let v = if i < size { rt.list_get(rt.elems(a.ix()), i) } else { EMPTY }
-                if list != 0 { rt.list_set(list, i, v); continue }
                 if i % 256 == 0 { rt.poll()? }
                 if i < size { rt.set(o, Key.index(i), v)? } else { delete_required(mut rt, o, Key.index(i))? }
             }
@@ -968,7 +980,10 @@ priv fn selfhost_published(mut c: Lower, callback: u32) {
     c.m.alu_load(jsjit.CMP, true, RSI, control(TW_FUNCS.to_u32()))
     c.m.jump(NOT_BELOW, miss)
     c.m.load(true, R10, control(TW_FUNCS_AT.to_u32()))
-    c.m.lea(R10, jsjit.indexed(R10, RSI, 0))
+    c.m.alu(jsjit.ADD,true,R10,RSI)
+    c.m.load(true,R10,jsjit.indexed(R9,R10,0))
+    c.m.test(true,R10,R10)
+    c.m.jump(EQUAL,miss)
     c.m.alu_mem(jsjit.CMP, false, jsjit.indexed(R9, R10, (TD_REALM_MODE * 8 + 4).to_u32()), 0)
     c.m.jump(EQUAL, miss)
 }

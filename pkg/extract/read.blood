@@ -247,8 +247,8 @@ priv fn text_with_lookup(d: dom.Document, st: Option<view css.Styles>, o: Option
     let tags: [Tag] = lookup.tags
     let known: [ClassFlag] = lookup.known
     if root != d.root && excluded(d, st, root, tags, known) { return ("", false) }
-    let top = if o.main_only { main_node(d, st, root, tags, known) } else { root }
-    read_text(d, st, top, tags, known, top != root, false)
+    let (top, prune) = if o.main_only { main_node(d, st, root, tags, known) } else { (root, false) }
+    read_text(d, st, top, tags, known, prune, false)
 }
 
 pub fn links(d: dom.Document, st: Option<view css.Styles>, o: Options) -> Vec<Link> {
@@ -260,8 +260,8 @@ pub fn links_at(d: dom.Document, st: Option<view css.Styles>, o: Options, root: 
     let tags = tag_table(d, st.is_some())
     let known = class_flags(d)
     if root != d.root && excluded(d, st, root, tags, known) { return [] }
-    let top = if o.main_only { main_node(d, st, root, tags, known) } else { root }
-    let r = Reader { at: top, prune: top != root }
+    let (top, prune) = if o.main_only { main_node(d, st, root, tags, known) } else { (root, false) }
+    let r = Reader { at: top, prune: prune }
     if r.prune { r.keep = main_path(d, st, tags, known) }
     let b = base_of(d, o.base_url)
     let page = parse_base(d.url)

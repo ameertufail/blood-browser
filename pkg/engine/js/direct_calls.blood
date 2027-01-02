@@ -1,0 +1,206 @@
+namespace js
+
+/// One word per observed or compiled call site, counting back from the target table.
+/// Three 19-bit fields in observation order (Func + 1; zero is empty).
+/// The sign bit is a sticky veto. No closure or machine address here.
+/// Arity and call/construct mode are fixed by the bytecode and site.
+priv const TARGET_MASK:u64 = 0x7ffff
+priv const SITE_STOP:u64 = 1u64<<63
+priv const SEEN_NATIVE:u64 = SITE_STOP | (1u64<<62)
+priv const SEEN_BOUND:u64 = SITE_STOP | (1u64<<61)
+priv const SEEN_FOREIGN:u64 = SITE_STOP | (1u64<<60)
+priv const SEEN_NEW:u64 = SITE_STOP | (1u64<<59)
+/// A same-realm primitive descriptor on the native (vetoed) side
+/// of the feedback word. Never considered a script identity. Bits
+/// 0..47 are the native ABI descriptor; 48..55 its quick family.
+priv const SEEN_QUICK:u64 = SEEN_NATIVE | (1u64<<57)
+priv const RAW_QUICK:u64 = (1u64<<48)-1
+priv const SITE_LIMIT:u64 = 1048576
+/// Observe the last part of the warmup, not long interpreter cooldowns.
+priv const SAMPLE_CALLS:u32 = 64
+
+@inline
+priv fn site_words(row:[u64]) -> u64 {
+    row[TW_TARGETS_AT] - 1 - (row[TW_FUNCS_AT] + row[TW_FUNCS])
+}
+
+// Start with no slots. A directory word per possible function
+// points at a descriptor only after lowering needed its counters.
+// The four counters immediately precede the eight descriptor words.
+// Neither moves when we enlarge a region. The word before the
+// PC directory counts allocated slots, including retired trials.
+priv const ENTRY_STRIDE:u64 = TF_WORDS+TD_WORDS
+
+@inline(always)
+@overflow(wrap)
+priv fn counter_index(c:[u64],n:u32) -> u64 {
+    c[c[TW_FUNCS_AT]+n.to_u64()]-TF_WORDS
+}
+
+pub fn tier_counter(rt:Runtime,n:u32) -> u64 {
+    if rt.tier.is_empty() || n >= rt.tier[ROW_CONTROL][TW_FUNCS] { return 0 }
+    let off = rt.tier[ROW_CONTROL][rt.tier[ROW_CONTROL][TW_FUNCS_AT]+n.to_u64()]
+    if off == 0 { 0 } else { off-TF_WORDS }
+}
+
+priv fn reserve_func(mut rt:Runtime,n:u32) {
+    if tier_counter(rt,n) != 0 { return }
+    let limit = rt.tier[ROW_CONTROL][TW_FUNCS]
+    let dir = rt.tier[ROW_CONTROL][TW_DIRECTORY]
+    let used = rt.tier[ROW_CONTROL][dir-1]
+    let slots = (dir-1-TW_FUNCTIONS)/ENTRY_STRIDE
+    if n >= limit || used == slots {
+        let count = if n < limit { limit } else { std.num.max(std.num.max(limit*2,64),n.to_u64()+1) }
+        let room = if used < slots { slots } else { std.num.max(slots*2,16) }
+        grow_sites(mut rt,count,0,room)
+    }
+    let to = rt.tier[ROW_CONTROL][TW_FUNCS_AT]
+    rt.tier[ROW_CONTROL][rt.tier[ROW_CONTROL][TW_DIRECTORY]-1] = used+1
+    rt.tier[ROW_CONTROL][to+n.to_u64()] = TW_FUNCTIONS+used*ENTRY_STRIDE+TF_WORDS
+}
+
+// copy_from_slice can extend initialized length up to capacity.
+// Reuse the heap grower's zero block; do not allocate a fill vector.
+priv fn zero_words(mut row:Vec<u64>,start:u64,end:u64) {
+    let pos = start
+    while pos < end {
+        let n = std.num.min(end-pos,256)
+        std.buf.copy_from_slice<u64>(mut row.items,pos,NO_WORDS,0,n)
+        pos += n
+    }
+}
+
+/// Grow the independent regions together. Preserve the dense prefix
+/// and rebase the PC directory, never a published code address.
+@cold
+@overflow(wrap)
+priv fn grow_sites(mut rt:Runtime, count:u64, wanted:u64, slots:u64=0, pages:u64=0) {
+    let old = rt.tier[ROW_CONTROL][TW_FUNCS]
+    let from_dir = rt.tier[ROW_CONTROL][TW_DIRECTORY]
+    let from_funcs = rt.tier[ROW_CONTROL][TW_FUNCS_AT]
+    let from_targets = rt.tier[ROW_CONTROL][TW_TARGETS_AT]
+    let length = rt.tier[ROW_CONTROL].len()-from_targets
+    let had = site_words(rt.tier[ROW_CONTROL])
+    let size = had
+    if wanted > had { size = std.num.min(SITE_LIMIT,std.num.max(wanted,std.num.max(256u64,had*2))) }
+    let dir = std.num.max(from_dir,TW_FUNCTIONS+slots*ENTRY_STRIDE+1)
+    let funcs = dir+std.num.max(pages,from_funcs-from_dir)
+    let targets = funcs+count+size+1
+    // A row replacement followed by the next page append can
+    // allocate twice and leave two dead copies in the allocator.
+    // Grow once, then slide the regions from the high end. Every
+    // destination is at or above its source. Clear only the gaps.
+    let row = std.mem.take(mut rt.tier[ROW_CONTROL])
+    let end = targets+length
+    let len = row.len()
+    if end > row.cap() { row.reserve(std.num.max(len,end-len)) }
+    zero_words(mut row,len,end)
+    row.copy_within(targets-had-1,from_targets-had-1,had+1+length)
+    row.copy_within(funcs,from_funcs,old)
+    row.copy_within(dir-1,from_dir-1,1+from_funcs-from_dir)
+    zero_words(mut row,from_dir-1,dir-1)
+    zero_words(mut row,dir+(from_funcs-from_dir),funcs)
+    zero_words(mut row,funcs+old,targets-had-1)
+    for i in 0..(row[TW_TARGETS]+63)/64 { row[dir+i] += targets-from_targets }
+    row[TW_DIRECTORY] = dir
+    row[TW_FUNCS] = count
+    row[TW_FUNCS_AT] = funcs
+    row[TW_TARGETS_AT] = targets
+    rt.tier[ROW_CONTROL] = move row
+}
+
+// The index can move. Slots cannot: compiled callers address them
+// relative to TW_TARGETS_AT, even after the control row grows.
+// Word zero counts assigned slots. The remaining power-of-two table
+// stores (slot + 1, PC); a zero word ends a linear probe.
+priv const ROW_CALLS:u64 = 1
+
+@overflow(wrap)
+priv fn probe_call(index:[u64],pc:u32) -> u64 {
+    let mask = index.len()-2
+    let at = ((pc.to_u64()*2654435761)>>12)&mask
+    while index[at+1] != 0 && index[at+1].to_u32() != pc { at = (at+1)&mask }
+    at+1
+}
+
+priv fn find_call(rt:Runtime,pc:u32) -> u32 {
+    if rt.tier.is_empty() || rt.tier[ROW_CALLS].is_empty() { return NIL }
+    let at = probe_call(rt.tier[ROW_CALLS],pc)
+    let id = (rt.tier[ROW_CALLS][at]>>32).to_u32()
+    if id == 0 { return NIL }
+    id-1
+}
+
+priv fn reserve_call(mut rt:Runtime,pc:u32) -> u32 {
+    if rt.tier[ROW_CALLS].is_empty() { rt.tier[ROW_CALLS] = Vec.filled(129,0) }
+    let at = probe_call(rt.tier[ROW_CALLS],pc)
+    let id = rt.tier[ROW_CALLS][at]>>32
+    if id != 0 { return id.to_u32()-1 }
+    let count = rt.tier[ROW_CALLS][0]
+    if count*2 >= rt.tier[ROW_CALLS].len()-1 {
+        let bigger = Vec.filled<u64>((rt.tier[ROW_CALLS].len()-1)*2+1,0)
+        for i in 1..rt.tier[ROW_CALLS].len() {
+            let item = rt.tier[ROW_CALLS][i]
+            if item == 0 { continue }
+            let pos = probe_call(bigger,item.to_u32())
+            bigger[pos] = item
+        }
+        rt.tier[ROW_CALLS] = move bigger
+        at = probe_call(rt.tier[ROW_CALLS],pc)
+    }
+    if count >= site_words(rt.tier[ROW_CONTROL]) {
+        let funcs = rt.tier[ROW_CONTROL][TW_FUNCS]
+        grow_sites(mut rt,funcs,count+1)
+    }
+    rt.tier[ROW_CALLS][0] = count+1
+    rt.tier[ROW_CALLS][at] = ((count+1)<<32)|pc.to_u64()
+    count.to_u32()
+}
+
+@inline(never)
+priv fn observe_call(mut rt:Runtime, pc:u32, f:Value, construct:bool) {
+    if pc >= SITE_LIMIT { return }
+    if rt.tier.is_empty() { init_tier(mut rt) }
+    let slot = reserve_call(mut rt,pc)
+    let ix = rt.tier[ROW_CONTROL][TW_TARGETS_AT]-2-slot.to_u64()
+    let old = rt.tier[ROW_CONTROL][ix]
+    if old & SITE_STOP != 0 { return }
+    let bits = if construct { SEEN_NEW } else { 0u64 }
+    match rt.class_of(f) {
+        CLASS_FUNCTION => {
+            let n = rt.hidden(f,0).ix()
+            if rt.units[rt.funcs[n].unit].realm != rt.realm { bits |= SEEN_FOREIGN }
+            if n >= 262144 { bits |= SITE_STOP }
+            else if old == 0 || tier_callable(rt,n) {
+                // Keep the monomorphic warm-up guess. Only spend the
+                // additional arms on targets that can link to code.
+                let id = n.to_u64()+1
+                let shift = 0u32
+                while shift < 57 {
+                    let prior = (old>>shift)&TARGET_MASK
+                    if prior == id { break }
+                    if prior == 0 { bits |= id<<shift; break }
+                    shift += 19
+                }
+                if shift == 57 { bits |= SITE_STOP }
+            }
+        }
+        CLASS_NATIVE => bits |= SEEN_NATIVE
+        CLASS_BOUND => bits |= SEEN_BOUND
+        _ => bits |= SITE_STOP
+    }
+    rt.tier[ROW_CONTROL][ix] |= bits
+}
+
+pub fn call_feedback(rt:Runtime,pc:u32) -> u64 {
+    let slot = find_call(rt,pc)
+    if slot == NIL { return 0 }
+    rt.tier[ROW_CONTROL][rt.tier[ROW_CONTROL][TW_TARGETS_AT]-2-slot.to_u64()]
+}
+
+/// Diagnostics: the last word before the targets is the total number
+/// of successful direct transfers. Not consulted in choosing an arm.
+pub fn direct_transfers(rt:Runtime) -> u64 {
+    if rt.tier.is_empty() { return 0 }
+    rt.tier[ROW_CONTROL][rt.tier[ROW_CONTROL][TW_TARGETS_AT]-1]
+}

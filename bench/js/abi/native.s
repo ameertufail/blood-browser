@@ -57,11 +57,24 @@
 	cmova ebx,[r12+12]
 	mov eax,[r12]
 	add rax,rbx
+	mov [rbp+12],eax
+.ifdef PAGED
 	cmp rax,[r9]
 	jae fail
-	mov [rbp+12],eax
-	add rax,[r9+280]
+	mov esi,eax
+	shr esi,6
+	add rsi,[r9+280]
+	add rax,[r9+rsi*8]
 	mov rax,[r9+rax*8]
+.else
+	# An early caller can outlive the flat prefix. Its offset is
+	# relative to the data origin, after the shared page of zeroes.
+	cmp rax,[r9+360]
+	jae page\special
+	add rax,[r9+352]
+	mov rax,[r9+rax*8+512]
+found\special:
+.endif
 	test rax,rax
 	jz fail
 .if \special
@@ -83,10 +96,9 @@
 commit\special:
 	# Next Frame, trusted metadata and stack space have been checked.
 	mov DWORD PTR [rbp],-1
-	# Count successful transfers (four control words per published function).
-	mov esi,[rbp+20]
-	shl rsi,5
-	inc QWORD PTR [r9+rsi+360]
+	# Credit the callee for both boundaries avoided (call and return).
+	# Public call counts still advance by one at the jump.
+	add QWORD PTR [r12-24],2
 	mov esi,[r9+48]
 	mov [rbp+8],esi
 	mov esi,[r12+8]
@@ -209,7 +221,10 @@ parameter\special:
 	jae fail
 	mov [rbp+20],r12d
 	mov r11,[r9+264]
-	lea r12,[r11+r12*8]
+	add r11,r12
+	mov r12,[r9+r11*8]
+	test r12,r12
+	jz fail
 	lea r12,[r9+r12*8]
 	mov r11d,[r9+120]
 	cmp [r12+16],r11d
@@ -269,9 +284,7 @@ tail:
 	# register that was ours before any tail call. Everything moves down or
 	# stays, lowest first, so nothing is overwritten before it is read; our
 	# caller's registers are below.
-	mov esi,[rbp+20]
-	shl rsi,5
-	inc QWORD PTR [r9+rsi+360]
+	add QWORD PTR [r12-24],2
 	# r10: two registers in front of the arguments
 	mov esi,r10d
 	shr esi,24
@@ -342,6 +355,21 @@ tail:
 	pop rbp
 	pop rbx
 	jmp rax
+.ifndef PAGED
+.macro PAGE special
+page\special:
+	cmp rax,[r9]
+	jae fail
+	mov esi,eax
+	shr esi,6
+	add rsi,[r9+280]
+	add rax,[r9+rsi*8]
+	mov rax,[r9+rax*8]
+	jmp found\special
+.endm
+PAGE 0
+PAGE 1
+.endif
 fail:
 	pop r12
 	pop rbp
