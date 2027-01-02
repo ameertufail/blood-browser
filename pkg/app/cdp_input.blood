@@ -126,6 +126,32 @@ priv fn key_doc(mut p: web.Page) -> u32 {
     doc
 }
 
+/// A whole number that has to be there.
+priv fn need_whole(v: std.json.Value, key: str) -> i32 fails { CdpError } {
+    let x = j_at(v, key).as_f64() ?? fail cdp_params("Invalid parameters: $key")
+    if !(x >= -2147483648.0 && x <= 2147483647.0) || x.to_i32().to_f64() != x { fail cdp_params("Invalid parameters: $key") }
+    x.to_i32()
+}
+
+/// Text an input method is working on. `Input.insertText` commits it.
+priv fn compose_command(mut c: Cdp, mut p: web.Page, v: std.json.Value) needs { jsjit.RunGenerated } fails { CdpError } {
+    if j_at(v, "text").as_str().is_none() { fail cdp_params("Invalid parameters: text") }
+    let from = need_whole(v, "selectionStart")?
+    let to = need_whole(v, "selectionEnd")?
+    if j_has(v, "replacementStart") != j_has(v, "replacementEnd") { fail cdp_params("Either both replacement start/end are specified or neither.") }
+    let replace: Option<(u32, u32)> = .None
+    if j_has(v, "replacementStart") {
+        let a = need_whole(v, "replacementStart")?
+        let b = need_whole(v, "replacementEnd")?
+        if a < 0 || b < 0 { fail cdp_params("Invalid parameters: a replacement can't start or end before the text") }
+        replace = .Some((a.to_u32(), b.to_u32()))
+    }
+    let doc = c.key_target(mut p)
+    let h = p.open_heap(doc) ?? return
+    web.user_compose(mut p.runtimes[h.ix], j_str(v, "text"), from, to, replace)
+    p.close_heap(h)
+}
+
 /// Put the keyboard in the frame a click or a focus went to.
 priv fn follow_focus(mut p: web.Page, doc: u32) {
     let d = doc
@@ -249,6 +275,7 @@ priv fn input_command(mut c: Cdp, mut p: web.Page, session: u32, method: str, v:
             let doc = c.key_target(mut p)
             if p.open_heap(doc) is .Some(h) { web.user_text(mut p.runtimes[h.ix], j_str(v, "text")); p.close_heap(h) }
         }
+        "Input.imeSetComposition" => compose_command(mut c, mut p, v)?
         "Input.dispatchTouchEvent" => touch_command(mut c, mut p, v)?
         "Input.dispatchDragEvent" => drag_command(mut c, mut p, v)?
         "Input.setInterceptDrags" => {

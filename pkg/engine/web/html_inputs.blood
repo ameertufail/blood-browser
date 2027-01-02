@@ -180,6 +180,7 @@ priv fn html_units(s: str) -> u32 {
 
 priv fn field_set(mut h: Host, n: base.NodeId, move v: str, changed: bool) {
     let i = field_ix(mut h, n)
+    if changed && h.events.input.composing.node == n { h.events.input.composing = Composition {} }
     if changed || h.html_api.data[i].typed != "" {
         let end = html_units(v)
         h.html_api.data[i].start = end
