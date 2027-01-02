@@ -114,6 +114,9 @@ pub fn Runtime.alloc_slow(mut rt: Runtime, words: u32) -> u32 {
         if at != 0 {
             rt.free_lists[class] = rt.heap[at + 1].to_u32()
             hand_out(mut rt, at, at + words)
+            // Compiled code allocates from the bump range alone. Without a new one each of its allocations
+            // would leave it and end up here, once for every hole there is of this size.
+            if !rt.tier.is_empty() && rt.bump_end - rt.bump < 64 && (rt.max_run >= 64 || rt.debt + REGION.to_u64() * 8 <= rt.gc_at) { rt.ensure_bump(64) }
             return at
         }
     }
@@ -444,12 +447,41 @@ priv fn reach(mut heap: [u64], mut marks: Vec<u32>, cell: u32) {
     }
 }
 
+// A generated addition can leave even a very short string as a tree.
+// At first survival, spend at most one cell's worth of already available
+// Latin-1 space to stop retaining the pieces. No growth of the character
+// buffer during marking; sweep accounts for the bytes as ordinary text.
+// Reuse the mark stack above its current end for the pending right sides.
+@inline(never)
+priv fn fold_small(mut heap:[u64],mut marks:Vec<u32>,mut latin:Vec<u8>,cell:u32) {
+    let end = marks.len()
+    let off = latin.len()
+    let at = cell
+    loop {
+        let h = heap[at]
+        let pair = heap[at+1]
+        if h & HF_ROPE != 0 {
+            marks.push((pair>>32).to_u32())
+            at = pair.to_u32()
+        } else {
+            let pos = latin.len()
+            std.buf.copy_within<u8>(mut latin.items,pos,pair.to_u32().to_u64(),h.to_u32().to_u64())
+            if marks.len() == end { break }
+            let n = marks.len()-1
+            at = marks[n]
+            marks.truncate(n)
+        }
+    }
+    heap[cell+1] = off
+    heap[cell] &= ~HF_ROPE
+}
+
 /// Trace what is on the stack of `marks` with no more of the runtime than that and the heap, which is most of the time
 /// a collection takes. Returns the first cell that needs more, which is off the stack then, or 0 when all is done. The
 /// first object of each shape needs more: its shape isn't marked.
 @inline(never)
 @overflow(wrap)
-priv fn trace_cells(mut heap: [u64], mut marks: Vec<u32>, shapes: [Shape]) -> u32 {
+priv fn trace_cells(mut heap: [u64], mut marks: Vec<u32>, mut latin: Vec<u8>, shapes: [Shape]) -> u32 {
     // The last one seen marked. Neighbours often have the same.
     let seen: u32 = 0
     loop {
@@ -476,6 +508,10 @@ priv fn trace_cells(mut heap: [u64], mut marks: Vec<u32>, shapes: [Shape]) -> u3
         } else if kind == KIND_LIST { to = from + h.to_u32() }
         else if kind == KIND_SCOPE { if h.to_u32() != 0 { reach(mut heap, mut marks, h.to_u32()) } }
         else if kind == KIND_STRING {
+            if h & HF_WIDE == 0 && h.to_u32() <= 16 && latin.len()+h.to_u32().to_u64() <= std.num.min(latin.cap(),0xffff_ffff) {
+                fold_small(mut heap,mut marks,mut latin,at)
+                continue
+            }
             let w = heap[from]
             reach(mut heap, mut marks, w.to_u32())
             reach(mut heap, mut marks, (w >> 32).to_u32())
@@ -499,7 +535,7 @@ priv fn drain_marks(mut rt: Runtime, mut w: Waiting) {
         let at: u32 = 0
         if plain {
             let end = rt.heap.len()
-            at = trace_cells(mut rt.heap.items.slice_mut(0, end), mut rt.marks, rt.shapes)
+            at = trace_cells(mut rt.heap.items.slice_mut(0, end), mut rt.marks, mut rt.latin, rt.shapes)
             if at == 0 { break }
         } else {
             let n = rt.marks.len() - 1
@@ -750,7 +786,9 @@ priv fn last_chance(mut rt: Runtime, result: Value) needs { jsjit.RunGenerated }
     // A collection further in has been through part of it already. With natives inside natives each would
     // else begin again on the way out.
     let seen = rt.sifted_to.saturating_sub(std.num.max(rt.sifted_from, rt.entry.handed))
-    let words = rt.handed - rt.entry.handed - seen
+    // Restoring a suspended entry can restore a watermark from before a
+    // full collection reset the counter. Never charge wrapped work.
+    let words = rt.handed.saturating_sub(rt.entry.handed).saturating_sub(seen)
     if !worth_collecting(rt, words) { return }
     let top = rt.top
     let _ = rt.push(result)

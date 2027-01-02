@@ -176,6 +176,31 @@ test "compiled code and its table of facts forget freed shapes" {
     }
 }
 
+test "the table of facts forgets a deletion between shapes that are gone" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = Runtime.new()?
+    defer rt.close()
+    make_lookup(mut rt)
+    // The second object that loses the property makes the shape that others can have too.
+    let o = rt.eval_script("""
+        globalThis.gone = (() => {
+            class C { constructor() { this.value = 1; this.done = 2 } }
+            const a = new C, b = new C;
+            delete a.value; delete b.value;
+            return new C;
+        })();
+        gone
+        """, "delete.js")?
+    let shape = rt.shape_of(o.ix()) | LOOK_DELETE
+    learn_delete(mut rt, o, js.sym.VALUE)
+    rt.collect()
+    assert look_known(rt, shape, js.sym.VALUE.ix())
+    let _ = rt.eval_script("gone = null; 0", "delete.js")?
+    rt.collect()
+    assert !look_known(rt, shape, js.sym.VALUE.ix())
+    }
+}
+
 test "constructors forget the shapes of prototypes that are gone" {
     provide { jsjit.RunGenerated.Off } {
     let rt = Runtime.new()?

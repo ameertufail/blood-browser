@@ -319,8 +319,11 @@ priv fn slot_room(mut rt: Runtime, o: u32, shape: u32, slot: u32) {
 /// Add a property `o` doesn't have. `v` is the value, or the cell of an accessor pair.
 @inline(never)
 pub fn Runtime.add_prop(mut rt: Runtime, o: u32, key: Key, flags: u32, v: Value) {
-    rt.shape_changes(o)
-    let shape = rt.shape_of(o)
+    // Keep the unwatched transition on the short path, including
+    // when the optimizer places the header helpers in another shard.
+    let header = rt.heap[o]
+    if header & HF_WATCHED != 0 { rt.shape_changes(o) }
+    let shape = header.to_u32()
     if rt.shapes[shape].flags & SF_DICT == 0 {
         let to = if key.is_index() { 0 } else { rt.shape_with(shape, key, flags) }
         if to != 0 {
@@ -328,19 +331,19 @@ pub fn Runtime.add_prop(mut rt: Runtime, o: u32, key: Key, flags: u32, v: Value)
             slot_room(mut rt, o, to, slot)
             rt.set_shape(o, to)
             let at = rt.slot_at(o, to, slot)
-            rt.set_val(at, v)
+            rt.heap[at] = v.bits
             return
         }
         rt.make_dict(o)
     } else if rt.shapes[shape].flags & SF_CACHED_MISS != 0 { renew(mut rt, o) }
-    shape = rt.shape_of(o)
+    shape = rt.heap[o].to_u32()
     if key.is_index() {
         rt.shapes[shape].flags |= SF_INDEXES
         if rt.heap[o] & HF_PROTO != 0 { rt.index_protos = true }
     }
     let t = rt.shapes[shape].table
     if rt.tables[t].props.len() > 32 && rt.tables[t].live.to_u64() * 2 < rt.tables[t].props.len() { squeeze(mut rt, o) }
-    shape = rt.shape_of(o)
+    shape = rt.heap[o].to_u32()
     t = rt.shapes[shape].table
     let slot = rt.tables[t].props.len().to_u32()
     push_prop(mut rt.tables[t], Prop { key: key.bits, slot, flags })
@@ -348,7 +351,7 @@ pub fn Runtime.add_prop(mut rt: Runtime, o: u32, key: Key, flags: u32, v: Value)
     charge_metadata(mut rt, PROP_BYTES)
     slot_room(mut rt, o, shape, slot)
     let at = rt.slot_at(o, shape, slot)
-    rt.set_val(at, v)
+    rt.heap[at] = v.bits
 }
 
 /// Drop the deleted entries of a dictionary, moving the values that are left together.
@@ -375,6 +378,7 @@ priv fn squeeze(mut rt: Runtime, o: u32) {
 
 /// Objects with more properties than this become a dictionary when they lose one.
 priv const MAX_TRIMMED: u32 = 32
+priv const DROP_KEY: u32 = 0x400
 
 /// The shape `o` gets without property `pos`, or 0 if it should become a dictionary. A dictionary has a table of its
 /// own: a page that deletes four properties from each of the 40,000 nodes it removes made as many. So the second object
@@ -387,10 +391,10 @@ priv fn shape_without(mut rt: Runtime, o: u32, pos: u32) -> u32 {
     if s.flags & ~SF_TRIMMED != 0 || s.count > MAX_TRIMMED || rt.heap[o] & HF_PROTO != 0 { return 0 }
     let key = rt.prop_at(from, pos).key
     let mask = rt.transitions.len() - 1
-    let i = transition_hash(from, key, 0x400) & mask
-    while rt.transitions[i].to != 0 && (rt.transitions[i].from != from || rt.transitions[i].key != key || rt.transitions[i].flags != 0x400) { i = (i + 1) & mask }
+    let i = transition_hash(from, key, DROP_KEY) & mask
+    while rt.transitions[i].to != 0 && (rt.transitions[i].from != from || rt.transitions[i].key != key || rt.transitions[i].flags != DROP_KEY) { i = (i + 1) & mask }
     let known = rt.transitions[i].to
-    if known == 0 { add_transition(mut rt, Transition { from, to: from, key, flags: 0x400 }); return 0 }
+    if known == 0 { add_transition(mut rt, Transition { from, to: from, key, flags: DROP_KEY }); return 0 }
     if known != from { return known }
     let t = PropTable { props: Vec.with_capacity(s.count.to_u64()), index: [], live: 0, marked: false }
     for k in 0u32..s.count {

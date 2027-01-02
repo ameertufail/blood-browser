@@ -1077,3 +1077,32 @@ test "Fetch retirement on slot replacement releases the old document only" {
         assert p.host.backlog.any({ e => e is .Failed { id, message, .. } && id == late && message == "net::ERR_ABORTED" })
     }
 }
+test "a page begins in the default time zone, and clearing an override goes back to it" {
+    provide { jsjit.RunGenerated.Off } {
+    // Offsets, because an offline page has nobody to read zoneinfo for it.
+    let zone = "[Intl.DateTimeFormat().resolvedOptions().timeZone,new Date(0).getHours()]"
+    for (given, began) in [("+09:00", "[\"+09:00\",9]"), ("", "[\"UTC\",0]"), ("Not a zone", "[\"UTC\",0]")] {
+        let c = Cdp {
+            id: "target", config: CdpPageConfig { timezone: given.clone() }, objects: Map.new(), functions: Map.new()
+            net: NetLog { reqs: Map.new() }, streams: Map.new(), cover: Coverage { used: Set.new() }
+            trace: Trace { events: std.bytes.Bytes.new(), before: Map.new() }, tx: std.bytes.Bytes.new(), rng: 0
+        }
+        let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: false })
+        defer p.close()
+        start_timezone(mut c, mut p)
+        assert p.evaluate(zone)? == began
+
+        let set = std.json.decode_value_bytes("{\"timezoneId\":\"-05:00\"}", 8)?
+        let _ = emulation_command(mut c, mut p, 0, "Emulation.setTimezoneOverride", set)?
+        assert p.evaluate(zone)? == "[\"-05:00\",19]"
+
+        let bad = std.json.decode_value_bytes("{\"timezoneId\":\"Not a zone\"}", 8)?
+        assert (try emulation_command(mut c, mut p, 0, "Emulation.setTimezoneOverride", bad)).is_err()
+        assert p.evaluate(zone)? == "[\"-05:00\",19]"
+
+        let clear = std.json.decode_value_bytes("{\"timezoneId\":\"\"}", 8)?
+        let _ = emulation_command(mut c, mut p, 0, "Emulation.setTimezoneOverride", clear)?
+        assert p.evaluate(zone)? == began
+    }
+    }
+}
