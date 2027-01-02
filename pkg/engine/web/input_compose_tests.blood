@@ -1,0 +1,360 @@
+namespace web
+
+// What is expected here was recorded from Edge over the protocol.
+
+/// Give the first element of the page, `e`, the focus. `seen()` gives what happened since the last time: each event with its
+/// data, a `*` when it says `isComposing`, and what was in `e` then, with what was selected.
+priv fn watch_editor(mut p: Page) needs { jsjit.RunGenerated } fails { ScriptError } {
+    let _ = p.evaluate("""
+        var e = document.body.firstElementChild, log = [];
+        function state() {
+            if ('value' in e) return e.value + '[' + e.selectionStart + ',' + e.selectionEnd + ']';
+            const s = getSelection();
+            return e.innerHTML + '[' + s.anchorOffset + ',' + s.focusOffset + ']';
+        }
+        for (const t of ['compositionstart', 'compositionupdate', 'compositionend', 'beforeinput', 'input', 'textInput', 'change', 'blur', 'keydown', 'keyup'])
+            document.addEventListener(t, x => log.push((x.inputType === 'insertCompositionText' ? t : x.inputType ? t + ':' + x.inputType : t)
+                + (x.isComposing ? '*' : '') + ('data' in x ? '=' + x.data : '') + ' ' + state()), true);
+        function seen() { const s = log.join(' | '); log = []; return s }
+        e.focus(); log = []; 1
+        """)?
+}
+
+priv fn compose_text(mut p: Page, text: str, from: i32, to: i32, replace: Option<(u32, u32)> = .None, doc: u32 = 0) needs { jsjit.RunGenerated } {
+    let .Some(heap) = p.open_heap(doc) else { assert false; return }
+    user_compose(mut p.runtimes[heap.ix], text, from, to, replace)
+    p.close_heap(heap)
+}
+
+priv fn compose_key(mut p: Page, k: Key) needs { jsjit.RunGenerated } {
+    let .Some(heap) = p.open_heap(0) else { assert false; return }
+    user_key_down(mut p.runtimes[heap.ix], k, k.text.is_empty())
+    user_key_up(mut p.runtimes[heap.ix], k)
+    p.close_heap(heap)
+}
+
+test "an input method composes, commits and takes back text in a field" {
+    provide { jsjit.RunGenerated.Off } {
+    for tag in ["<input value=abcd>", "<textarea>abcd</textarea>"] {
+        let p = input_page(tag)?
+        defer p.close()
+        watch_editor(mut p)?
+        let _ = p.evaluate("e.setSelectionRange(1,3)")?
+        compose_text(mut p, "あい", 1, 1)
+        assert p.evaluate("seen()")? == "\"compositionstart=bc abcd[1,3] | compositionupdate=あい abcd[1,3] | beforeinput*=あい abcd[1,3] | input*=あい aあいd[2,2]\""
+        compose_text(mut p, "亜", 0, 1)
+        assert p.evaluate("seen()")? == "\"compositionupdate=亜 aあいd[1,3] | beforeinput*=亜 aあいd[1,3] | input*=亜 a亜d[1,2]\""
+        insert_text(mut p, "亜")
+        assert p.evaluate("seen()")? == "\"compositionupdate=亜 a亜d[1,2] | beforeinput*=亜 a亜d[1,2] | textInput=亜 a亜d[1,2] | input*=亜 a亜d[2,2] | compositionend=亜 a亜d[2,2]\""
+        // The next text is no part of it.
+        insert_text(mut p, "x")
+        assert p.evaluate("seen()")? == "\"beforeinput:insertText=x a亜d[2,2] | textInput=x a亜d[2,2] | input:insertText=x a亜xd[3,3]\""
+        compose_text(mut p, "い", 1, 1)
+        let _ = p.evaluate("seen()")?
+        compose_text(mut p, "", 0, 0)
+        assert p.evaluate("seen()")? == "\"compositionupdate= a亜xいd[3,4] | beforeinput*= a亜xいd[3,4] | textInput= a亜xd[3,3] | input*=null a亜xd[3,3] | compositionend= a亜xd[3,3]\""
+        compose_text(mut p, "", 0, 0)
+        assert p.evaluate("seen()")? == "\"\""
+    }
+    }
+}
+
+test "a composition in an editable element keeps the formatting around it" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<div contenteditable>ab<b>cd</b></div>")?
+    defer p.close()
+    watch_editor(mut p)?
+    let _ = p.evaluate("var ranges=[];document.addEventListener('beforeinput',x=>{const r=x.getTargetRanges()[0];ranges.push([x.cancelable,r.startOffset,r.endOffset].join())});getSelection().selectAllChildren(e.lastChild)")?
+    compose_text(mut p, "あ", 1, 1)
+    assert p.evaluate("seen()")? == "\"compositionstart=cd ab<b>cd</b>[0,1] | compositionupdate=あ ab<b>cd</b>[0,1] | beforeinput*=あ ab<b>cd</b>[0,1] | input*=あ ab<b>あ</b>[1,1]\""
+    compose_text(mut p, "いう", 2, 2)
+    assert p.evaluate("seen()")? == "\"compositionupdate=いう ab<b>あ</b>[0,1] | beforeinput*=いう ab<b>あ</b>[0,1] | input*=いう ab<b>いう</b>[2,2]\""
+    insert_text(mut p, "亜")
+    assert p.evaluate("seen()")? == "\"compositionupdate=亜 ab<b>いう</b>[0,2] | beforeinput*=亜 ab<b>いう</b>[0,2] | textInput=亜 ab<b>いう</b>[0,2] | input*=亜 ab<b>亜</b>[1,1] | compositionend=亜 ab<b>亜</b>[1,1]\""
+    assert p.evaluate("ranges.slice(1).join(' ')")? == "\"false,0,1 false,0,2\""
+    // What is selected can be outside of the text.
+    let _ = p.evaluate("getSelection().collapse(e.firstChild,2)")?
+    compose_text(mut p, "い", -1, 2)
+    assert p.evaluate("[e.innerHTML,getSelection().toString()].join()")? == "\"abい<b>亜</b>,bい亜\""
+    compose_text(mut p, "", 0, 0)
+    assert p.evaluate("[e.innerHTML,getSelection().isCollapsed,getSelection().anchorOffset].join()")? == "\"ab<b>亜</b>,true,2\""
+    }
+}
+
+test "a composition follows the text around it and ends when a script replaces it" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<div contenteditable>abcd</div>")?
+    defer p.close()
+    watch_editor(mut p)?
+    let _ = p.evaluate("getSelection().collapse(e.firstChild,2)")?
+    compose_text(mut p, "あ", 1, 1)
+    let _ = p.evaluate("e.firstChild.insertData(0,'QQ');e.prepend('-');getSelection().collapse(e.lastChild,0);seen()")?
+    compose_text(mut p, "い", 1, 1)
+    assert p.evaluate("seen()")? == "\"compositionupdate=い -QQabあcd[4,5] | beforeinput*=い -QQabあcd[4,5] | input*=い -QQabいcd[5,5]\""
+    let _ = p.evaluate("e.textContent='';seen()")?
+    compose_text(mut p, "う", 1, 1)
+    assert p.evaluate("seen()")? == "\"compositionstart= [0,0] | compositionupdate=う [0,0] | beforeinput*=う [0,0] | input*=う う[1,1]\""
+
+    let f = input_page("<input value=abcd>")?
+    defer f.close()
+    watch_editor(mut f)?
+    let _ = f.evaluate("e.setSelectionRange(2,2)")?
+    compose_text(mut f, "あ", 1, 1)
+    // A framework writes back what it was told.
+    let _ = f.evaluate("e.value=e.value;e.setSelectionRange(0,0);seen()")?
+    compose_text(mut f, "い", 1, 1)
+    assert f.evaluate("seen()")? == "\"compositionupdate=い abあcd[2,3] | beforeinput*=い abあcd[2,3] | input*=い abいcd[3,3]\""
+    for change in ["e.value='zz'", "e.value='';e.value='zz'", "e.setRangeText('zz',0,9,'end')"] {
+        let _ = f.evaluate("$change;seen()")?
+        compose_text(mut f, "う", 1, 1)
+        assert f.evaluate("seen()")? == "\"compositionstart= zz[2,2] | compositionupdate=う zz[2,2] | beforeinput*=う zz[2,2] | input*=う zzう[3,3]\""
+    }
+    // So does another type of field, and a value that went and came back.
+    let _ = f.evaluate("e.type='password';seen()")?
+    compose_text(mut f, "え", 1, 1)
+    assert f.evaluate("seen().split(' ')[0]")? == "\"compositionstart=\""
+    let _ = f.evaluate("{const v=e.value;e.value='';e.value=v}seen()")?
+    insert_text(mut f, "x")
+    assert f.evaluate("seen().split(' ')[0]")? == "\"beforeinput:insertText=x\""
+    }
+}
+
+test "keys during a composition say so and leave it where it is" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<input value=abcd>")?
+    defer p.close()
+    watch_editor(mut p)?
+    let _ = p.evaluate("e.setSelectionRange(2,2)")?
+    compose_text(mut p, "あい", 2, 2)
+    let _ = p.evaluate("seen()")?
+    compose_key(mut p, Key { key: "Backspace", code: "Backspace", vk: 8 })
+    assert p.evaluate("seen()")? == "\"keydown* abあいcd[4,4] | beforeinput:deleteContentBackward=null abあいcd[4,4] | input:deleteContentBackward=null abあcd[3,3] | keyup* abあcd[3,3]\""
+    compose_key(mut p, Key { key: "q", code: "KeyQ", text: "q", vk: 81 })
+    insert_text(mut p, "z")
+    assert p.evaluate("e.value")? == "\"abzqcd\""
+    // Nothing is left of it after this one.
+    compose_text(mut p, "う", 1, 1)
+    let _ = p.evaluate("seen()")?
+    compose_key(mut p, Key { key: "Backspace", code: "Backspace", vk: 8 })
+    assert p.evaluate("seen().split(' | ').map(x=>x.split(' ')[0]).join()")? == "\"keydown*,beforeinput:deleteContentBackward=null,input:deleteContentBackward=null,keyup\""
+    insert_text(mut p, "y")
+    assert p.evaluate("seen().split(' ')[0]+e.value")? == "\"beforeinput:insertText=yabzyqcd\""
+    }
+}
+
+test "a composition can be longer than maxlength until it is settled" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<input maxlength=3 value=ab>")?
+    defer p.close()
+    watch_editor(mut p)?
+    let _ = p.evaluate("e.setSelectionRange(2,2)")?
+    compose_text(mut p, "かきくけ", 4, 4)
+    assert p.evaluate("e.value")? == "\"abかきくけ\""
+    let _ = p.evaluate("seen()")?
+    insert_text(mut p, "さしす")
+    assert p.evaluate("seen()")? == "\"compositionupdate=さしす abかきくけ[2,6] | beforeinput*=さしす abかきくけ[2,6] | textInput=さ abかきくけ[2,6] | input*=さ abさ[3,3] | compositionend=さしす abさ[3,3]\""
+    let _ = p.evaluate("e.value='ab';seen()")?
+    compose_text(mut p, "あいう", 3, 3)
+    let _ = p.evaluate("seen();e.blur()")?
+    assert p.evaluate("seen()")? == "\"compositionupdate=あいう abあいう[2,5] | beforeinput*=あいう abあいう[2,5] | textInput=あ abあいう[2,5] | input*=あ abあ[3,3] | compositionend=あいう abあ[3,3] | change abあ[3,3] | blur abあ[3,3]\""
+    // No room at all, and a pair that doesn't fit by half.
+    let _ = p.evaluate("e.focus();e.value='abc';e.maxLength=4;seen()")?
+    compose_text(mut p, "😀", 2, 2)
+    insert_text(mut p, "😀")
+    assert p.evaluate("e.value+e.selectionStart")? == "\"abc3\""
+    }
+}
+
+test "the focus ends a composition when it leaves, also to or from a frame" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<input><input id=f>")?
+    defer p.close()
+    watch_editor(mut p)?
+    compose_text(mut p, "あ", 1, 1)
+    let _ = p.evaluate("seen();e.focus();f.focus()")?
+    assert p.evaluate("seen()")? == "\"compositionend=あ あ[1,1] | change あ[1,1] | blur あ[1,1]\""
+    compose_text(mut p, "い", 1, 1)
+    assert p.evaluate("seen().split(' ')[0]+e.value+f.value")? == "\"compositionstart=あい\""
+    // A listener that moves the focus takes the text along.
+    insert_text(mut p, "い")
+    let _ = p.evaluate("seen();document.addEventListener('compositionstart',()=>e.focus(),{once:true});e.value=''")?
+    compose_text(mut p, "う", 1, 1)
+    assert p.evaluate("[e.value,f.value].join()")? == "\"う,い\""
+    // An element that goes says nothing of it, and its text isn't taken up again.
+    let _ = p.evaluate("seen();e.remove();document.body.prepend(e);e.focus()")?
+    assert p.evaluate("seen()")? == "\"change う[1,1] | blur う[1,1]\""
+    insert_text(mut p, "x")
+    assert p.evaluate("e.value")? == "\"うx\""
+
+    let o = input_page("<input id=o><iframe id=w srcdoc='<input id=i>'></iframe>")?
+    defer o.close()
+    watch_editor(mut o)?
+    o.wait_for_function("w.contentDocument?.getElementById('i')", 1000)?
+    let _ = o.evaluate("var i=w.contentDocument.getElementById('i'),heard=[];for(const t of ['compositionstart','compositionupdate','compositionend','change','blur'])i.addEventListener(t,x=>heard.push(t+(x.data??'')));i.focus();1")?
+    compose_text(mut o, "あ", 1, 1, .None, 1)
+    compose_text(mut o, "いう", 2, 2, .None, 1)
+    let _ = o.evaluate("o.focus()")?
+    assert o.evaluate("heard.join()+i.value")? == "\"compositionstart,compositionupdateあ,compositionupdateいう,compositionendいう,change,blurいう\""
+    compose_text(mut o, "え", 1, 1)
+    assert o.evaluate("i.value+o.value")? == "\"いうえ\""
+    }
+}
+
+test "filling a field ends its composition first" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<input value=ab>")?
+    defer p.close()
+    watch_editor(mut p)?
+    compose_text(mut p, "あ", 1, 1)
+    let _ = p.evaluate("seen()")?
+    p.fill("input", "xy")?
+    assert p.evaluate("seen().split(' ')[0]+e.value")? == "\"compositionend=あxy\""
+    }
+}
+
+test "a composition works in a shadow tree" {
+    provide { jsjit.RunGenerated.Off } {
+    for html in ["<input value=ab>", "<div contenteditable>ab</div>"] {
+        let p = input_page("<div></div>")?
+        defer p.close()
+        watch_editor(mut p)?
+        let _ = p.evaluate("var s=e.attachShadow({mode:'open'});s.innerHTML='$html';var i=s.firstChild;i.focus();var got=[];for(const t of ['compositionstart','compositionend'])e.addEventListener(t,x=>got.push(t+x.data+x.composed));1")?
+        compose_text(mut p, "あ", 1, 1)
+        compose_text(mut p, "いう", 2, 2)
+        insert_text(mut p, "亜")
+        assert p.evaluate("[i.value??i.textContent,...got].join()")? == "\"亜ab,compositionstarttrue,compositionend亜true\""
+    }
+    }
+}
+
+test "nothing is composed where nothing can be typed" {
+    provide { jsjit.RunGenerated.Off } {
+    for html in ["<input readonly value=ab>", "<input disabled value=ab>", "<input type=checkbox>", "<input type=date>", "<button>b</button>", "<textarea readonly>ab</textarea>"] {
+        let p = input_page(html)?
+        defer p.close()
+        watch_editor(mut p)?
+        compose_text(mut p, "あ", 1, 1)
+        compose_text(mut p, "", 0, 0)
+        assert p.evaluate("seen()")? == "\"\""
+    }
+    let p = input_page("<input value=ab>")?
+    defer p.close()
+    watch_editor(mut p)?
+    compose_text(mut p, "あ", 1, 1)
+    let _ = p.evaluate("e.readOnly=true;seen()")?
+    compose_text(mut p, "いう", 2, 2)
+    insert_text(mut p, "z")
+    assert p.evaluate("seen()+e.value")? == "\"あab\""
+    }
+}
+
+test "a page can't refuse a composition, only what settles it" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<input value=abcd>")?
+    defer p.close()
+    watch_editor(mut p)?
+    let _ = p.evaluate("e.setSelectionRange(2,2);for(const t of ['compositionstart','compositionupdate','beforeinput','textInput'])document.addEventListener(t,x=>x.preventDefault())")?
+    compose_text(mut p, "いう", 2, 2)
+    let _ = p.evaluate("seen()")?
+    insert_text(mut p, "亜")
+    assert p.evaluate("seen()")? == "\"compositionupdate=亜 abいうcd[2,4] | beforeinput*=亜 abいうcd[2,4] | textInput=亜 abいうcd[2,4] | compositionend=亜 abいうcd[3,3]\""
+    compose_text(mut p, "え", 1, 1)
+    compose_text(mut p, "", 0, 0)
+    assert p.evaluate("e.value")? == "\"abいうcd\""
+    }
+}
+
+test "a composition is one step to undo, and none when it is taken back" {
+    provide { jsjit.RunGenerated.Off } {
+    for html in ["<input value=abcd>", "<div contenteditable>abcd</div>"] {
+        let p = input_page(html)?
+        defer p.close()
+        watch_editor(mut p)?
+        let _ = p.evaluate("var text=()=>e.value??e.textContent,at=(a,b)=>e.value?e.setSelectionRange(a,b):getSelection().setBaseAndExtent(e.firstChild,a,e.firstChild,b);at(2,2)")?
+        for word in ["亜", "井"] {
+            compose_text(mut p, "あ", 1, 1)
+            compose_text(mut p, "いう", 2, 2)
+            insert_text(mut p, word)
+        }
+        assert p.evaluate("text()")? == "\"ab亜井cd\""
+        compose_text(mut p, "え", 1, 1)
+        compose_text(mut p, "", 0, 0)
+        assert p.evaluate("[1,2].map(()=>(document.execCommand('undo'),text())).join()")? == "\"ab亜cd,abcd\""
+        assert p.evaluate("[1,2].map(()=>(document.execCommand('redo'),text())).join()")? == "\"ab亜cd,ab亜井cd\""
+        // Undone while it is worked on, it is over.
+        let _ = p.evaluate("at(0,2)")?
+        compose_text(mut p, "お", 1, 1)
+        assert p.evaluate("document.execCommand('undo');seen();text()")? == "\"ab亜井cd\""
+        compose_text(mut p, "か", 1, 1)
+        assert p.evaluate("seen().split('=')[0]")? == "\"compositionstart\""
+        // A replaced selection comes back.
+        compose_text(mut p, "", 0, 0)
+        let _ = p.evaluate("at(0,1)")?
+        let was = p.evaluate("text()")?
+        compose_text(mut p, "き", 1, 1)
+        compose_text(mut p, "", 0, 0)
+        assert p.evaluate("text()")? != was
+        let _ = p.evaluate("document.execCommand('undo')")?
+        assert p.evaluate("text()")? == was
+    }
+    // After one that a script ended, the next starts from the text as it is then.
+    let d = input_page("<div contenteditable>abcd</div>")?
+    defer d.close()
+    watch_editor(mut d)?
+    compose_text(mut d, "あ", 1, 1)
+    let _ = d.evaluate("e.textContent='zz';getSelection().collapse(e.firstChild,2)")?
+    compose_text(mut d, "い", 1, 1)
+    compose_text(mut d, "", 0, 0)
+    assert d.evaluate("e.textContent")? == "\"zz\""
+    assert d.evaluate("document.execCommand('undo');e.textContent")? == "\"abcd\""
+    // Nor has a field anything to report then.
+    let p = input_page("<input value=ab>")?
+    defer p.close()
+    watch_editor(mut p)?
+    compose_text(mut p, "あ", 1, 1)
+    compose_text(mut p, "", 0, 0)
+    let _ = p.evaluate("seen();e.blur()")?
+    assert p.evaluate("seen()")? == "\"blur ab[0,0]\""
+    }
+}
+
+test "a composition can replace a range, and empty text deletes what is selected" {
+    provide { jsjit.RunGenerated.Off } {
+    for html in ["<input value=abcd>", "<div contenteditable>abcd</div>"] {
+        let p = input_page(html)?
+        defer p.close()
+        watch_editor(mut p)?
+        compose_text(mut p, "X", 1, 1, .Some((1, 3)))
+        assert p.evaluate("seen().split(' ')[0]+(e.value??e.textContent)")? == "\"compositionstart=bcaXd\""
+        // There is one already, and that is what the text replaces.
+        compose_text(mut p, "YZ", 2, 2, .Some((0, 1)))
+        insert_text(mut p, "Q")
+        assert p.evaluate("seen();e.value??e.textContent")? == "\"aQd\""
+        compose_text(mut p, "", 0, 0, .Some((1, 99)))
+        assert p.evaluate("[...seen().split(' | ').map(x=>x.split(' ')[0]),e.value??e.textContent].join()")? == "\"beforeinput:deleteContentBackward=null,input:deleteContentBackward=null,a\""
+    }
+    }
+}
+
+test "a composition of several lines" {
+    provide { jsjit.RunGenerated.Off } {
+    let line = input_page("<input value=abcd>")?
+    defer line.close()
+    watch_editor(mut line)?
+    let _ = line.evaluate("e.setSelectionRange(2,2)")?
+    compose_text(mut line, "x\ny", 3, 3)
+    assert line.evaluate("e.value")? == "\"abxycd\""
+    insert_text(mut line, "z\nw\n")
+    assert line.evaluate("e.value")? == "\"abz wcd\""
+    let p = input_page("<div contenteditable>abcd</div>")?
+    defer p.close()
+    watch_editor(mut p)?
+    let _ = p.evaluate("getSelection().collapse(e.firstChild,2)")?
+    compose_text(mut p, "x\ny", 3, 3)
+    assert p.evaluate("e.innerHTML")? == "\"abx<div>ycd</div>\""
+    compose_text(mut p, "z", 1, 1)
+    assert p.evaluate("state()")? == "\"abzcd[3,3]\""
+    insert_text(mut p, "v\nw")
+    assert p.evaluate("e.innerHTML")? == "\"abv<div>wcd</div>\""
+    }
+}

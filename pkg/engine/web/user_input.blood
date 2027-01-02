@@ -550,8 +550,10 @@ pub fn user_pick(mut rt: js.Runtime, n: base.NodeId, value: str) -> bool needs {
 }
 
 pub fn user_text(mut rt: js.Runtime, text: str) needs { jsjit.RunGenerated } {
-    if text.is_empty() { return }
     let n = edit_place(rt)
+    // It settles what an input method was working on.
+    if composed(rt).is_some() { if takes_text(rt.host.doc, n) { settle_composition(mut rt, text) }; return }
+    if text.is_empty() { return }
     if n.is_none() || !edit_notify(mut rt, n, "insertText", .Some(base.own(text)), true) { return }
     if !connected(rt.host.doc, n) || !text_input(mut rt, n, text) { return }
     // In a control a line feed alone is Enter, as it is in Chrome.
