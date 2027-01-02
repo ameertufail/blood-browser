@@ -14,6 +14,8 @@ import subprocess
 import sys
 import threading
 
+import wheel
+
 exe = str(Path(sys.argv[1]).resolve())
 expected = {'Darwin': 'mac', 'Linux': 'linux'}[platform.system()]
 print('Native WebDriver:', platform.system(), platform.machine(), flush=True)
@@ -152,6 +154,7 @@ try:
     assert command('GET', '/status')['ready']
     with ThreadPoolExecutor(max_workers=6) as pool:
         assert len(set(pool.map(session, range(6)))) == 6
+    wheel.run(port, '/wd/hub')
     chrome_option_args_with_equals()
     assert command('GET', '/status')['ready']
     command('GET', '/shutdown')
