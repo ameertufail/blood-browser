@@ -32,3 +32,4 @@ The website's landing page is built from the two lists below, so keep each item 
 ## Details
 
 - **Audio and video.** `canPlayType` answers as Chrome does, so that pages show their player and its cover instead of an "unsupported" message. The element then stays without data, and `play()` is rejected.
+- **Web Audio.** `OfflineAudioContext` renders `AudioBufferSourceNode`, `OscillatorNode` and `GainNode` graphs, with Chrome's samples to within rounding. Parameters hold one value: there is no automation, and a node can't drive a parameter. Graphs with a cycle and custom periodic waves are refused with an error. There is no real-time `AudioContext`.

@@ -1,0 +1,170 @@
+namespace web
+
+/// What a script returns, after the promises it waits for.
+priv fn audio_result(script: str) -> str needs { jsjit.RunGenerated } fails { std.sys.IoError, js.Throw } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    install_bindings(mut rt, false)
+    let _ = in_world(mut rt, "", """
+        var result = 'nothing';
+        const near = (a, b) => a.length === b.length && a.every((x, i) => Math.abs(x - b[i]) < 1e-4);
+        const samples = async (c) => [...(await c.startRendering()).getChannelData(0)];
+        const name = (f) => { try { f(); return 'ok'; } catch (e) { return e.name; } };
+        const level = (c, v) => {
+            const b = c.createBuffer(1, c.length, c.sampleRate), s = c.createBufferSource();
+            b.getChannelData(0).fill(v); s.buffer = b; return s;
+        };
+        """)
+    let _ = in_world(mut rt, "", "(async () => { $script })().then(r => { result = String(r) }, e => { result = 'threw ' + e })")
+    rt.run_jobs()?
+    in_world(mut rt, "", "result")
+}
+
+test "oscillators give the samples Chromium gives" {
+    provide { jsjit.RunGenerated.Off } {
+    assert audio_result("""
+        const bad = [];
+        for (const [type, rate, frequency, detune, from, want] of [
+            ['sine',44100,440,0,1,[0.062648,0.12505,0.186961,0.248138,0.308339,0.367329,0.424877,0.480754]],
+            ['square',8000,330,0,1,[0.956223,0.839978,0.819346,0.885033,0.815352,0.877055,0.819547,0.874516]],
+            ['sawtooth',96000,440,0,1,[0.006252,0.017519,0.022382,0.030123,0.041534,0.043591,0.056414,0.062092]],
+            ['triangle',8000,330,0,1,[0.165556,0.328382,0.49922,0.653302,0.835927,0.957485,0.858464,0.673121]],
+            ['square',44100,20000,0,1,[0.13133,-0.251537,0.350437,-0.419654,0.453325,-0.448597,0.405873,-0.328769]],
+            ['sawtooth',44100,-440,0,1,[-0.01294,-0.040127,-0.044752,-0.071489,-0.084178,-0.098854,-0.123686,-0.129298]],
+            ['sine',44100,440,700,1,[0.09379,0.186753,0.278069,0.366935,0.452565,0.534205,0.611136,0.682679]],
+            ['sawtooth',44100,2,0,11022,[0.709631,0.515715,0.279191,6.1e-05,-0.185722,-0.371482,-0.557241,-0.743001]],
+            ['square',44100,3,0,7347,[0.920647,0.70967,0.402867,0.000238,-0.278492,-0.557132,-0.835771,-1.035728]]
+        ]) {
+            const c = new OfflineAudioContext(1, from + 8, rate), o = c.createOscillator();
+            o.type = type; o.frequency.value = frequency; o.detune.value = detune;
+            o.connect(c.destination); o.start();
+            const got = (await samples(c)).slice(from);
+            if (!near(got, want)) bad.push(type + ' ' + frequency + ': ' + got);
+        }
+        return bad.join('; ') || 'same';
+        """)? == "same"
+    }
+}
+
+test "sound reaches the destination over every path and no gain is counted twice" {
+    provide { jsjit.RunGenerated.Off } {
+    assert audio_result("""
+        const c = new OfflineAudioContext(1, 1, 8000), s = level(c, 1);
+        const a = c.createGain(), b = new GainNode(c, { gain: .5 }), d = c.createGain(), lost = c.createGain();
+        a.gain.value = .25; d.gain.value = -2; lost.gain.value = 100;
+        const same = s.connect(a).connect(b) === b;
+        s.connect(a); s.connect(b); s.connect(c.destination); s.connect(lost);
+        b.connect(d).connect(c.destination); b.connect(c.destination);
+        s.start();
+        return [same, await samples(c)];
+        """)? == "true,0.375"
+    assert audio_result("""
+        const c = new OfflineAudioContext(1, 1, 8000), s = level(c, 1), a = c.createGain(), b = c.createGain();
+        s.connect(a); s.connect(b); a.connect(c.destination); b.connect(c.destination); b.gain.value = 4;
+        s.disconnect(b); s.start();
+        const t = level(c, 8); t.connect(c.destination); t.disconnect(); t.start();
+        const u = level(c, 16); u.connect(c.destination); u.disconnect(0); u.start();
+        return samples(c);
+        """)? == "1"
+    assert audio_result("""
+        const c = new OfflineAudioContext(1, 1, 8000), s = level(c, 1);
+        let last = s;
+        for (let i = 0; i < 20000; i++) last = last.connect(c.createGain());
+        last.connect(c.destination); s.start();
+        return samples(c);
+        """)? == "1"
+    }
+}
+
+test "a graph that only the started source holds survives a collection" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    install_bindings(mut rt, false)
+    let _ = win_eval(mut rt, """
+        var c = new OfflineAudioContext(1, 3, 8000), result;
+        (() => {
+            const o = c.createOscillator(), g = c.createGain();
+            o.frequency.value = 2000; g.gain.value = .5;
+            o.connect(g).connect(c.destination); o.start();
+        })()
+        """)?
+    rt.collect()
+    let _ = win_eval(mut rt, "for (let i = 0; i < 50; i++) c.createGain().gain.value = 9; c.startRendering().then(b => result = Math.round(b.getChannelData(0)[1] * 1000))")?
+    rt.run_jobs()?
+    assert win_eval(mut rt, "result === 500")? == js.TRUE
+    }
+}
+
+test "sources start and stop at the frames Chromium picks" {
+    provide { jsjit.RunGenerated.Off } {
+    assert audio_result("""
+        const run = async (start, stop) => {
+            const c = new OfflineAudioContext(1, 10, 8000), o = c.createOscillator();
+            o.frequency.value = 2000; o.type = 'triangle'; o.connect(c.destination);
+            o.start(start / 8000); if (stop !== undefined) o.stop(stop / 8000);
+            return (await samples(c)).map(x => Math.round(x * 100)).join(' ');
+        };
+        const buffer = async (stop) => {
+            const c = new OfflineAudioContext(1, 5, 8000), s = level(c, 1);
+            s.connect(c.destination); s.start(1 / 8000); s.stop(9); s.stop(stop / 8000);
+            return (await samples(c)).join('');
+        };
+        const sine = new OfflineAudioContext(1, 5, 8000), o = sine.createOscillator();
+        o.connect(sine.destination); o.start(2.25 / 8000); o.stop(4.25 / 8000);
+        return [await run(2, 5) === await run(2, 4.5), (await run(2, 5)).split(' ').map(x => Math.sign(x)).join(''), await run(4, 2) === await run(0, 0),
+            await buffer(3), await buffer(3.25), await buffer(3.0001), await buffer(0), near(await samples(sine), [0, 0, 0, .256289, .568562])].join();
+        """)? == "true,0001000000,true,01100,01110,01100,00000,true"
+    }
+}
+
+test "a mono oscillator is heard on the channels of each layout" {
+    provide { jsjit.RunGenerated.Off } {
+    assert audio_result("""
+        const out = [];
+        for (const n of [1, 2, 3, 4, 5, 6, 8]) {
+            const c = new OfflineAudioContext(n, 2, 8000), o = c.createOscillator();
+            o.frequency.value = 2000; o.connect(c.createGain()).connect(c.destination); o.start();
+            const b = await c.startRendering();
+            out.push([...Array(n).keys()].map(i => Math.round(b.getChannelData(i)[1])).join(''));
+        }
+        return out.join();
+        """)? == "1,11,100,1100,10000,001000,10000000"
+    }
+}
+
+test "audio nodes refuse what they can't do" {
+    provide { jsjit.RunGenerated.Off } {
+    assert audio_result("""
+        const c = new OfflineAudioContext(1, 1, 8000), other = new OfflineAudioContext(1, 1, 8000);
+        const o = c.createOscillator(), g = c.createGain(), s = c.createBufferSource(), d = c.destination;
+        return [name(() => o.connect(s)), name(() => d.connect(g)), name(() => o.connect(g, 1)), name(() => o.connect(g, 0, 1)), name(() => o.connect(other.createGain())),
+            name(() => o.disconnect(g)), name(() => o.disconnect(1)), name(() => d.disconnect()), name(() => d.disconnect(0)), name(() => d.disconnect(g)),
+            name(() => o.stop()), name(() => o.start(-1)), name(() => o.start(NaN)), name(() => o.start()), name(() => o.start()), name(() => o.stop(-1)), name(() => o.stop(1)),
+            name(() => { o.type = 'custom' }), name(() => new OscillatorNode(c, { type: 'custom' })), name(() => new OscillatorNode(c, { type: 'x' })),
+            name(() => new GainNode()), name(() => new GainNode({})), name(() => new AudioNode()), name(() => { g.gain.value = NaN }), name(() => o.connect(g.gain))].join();
+        """)? == "IndexSizeError,IndexSizeError,IndexSizeError,IndexSizeError,InvalidAccessError,InvalidAccessError,IndexSizeError,ok,IndexSizeError,InvalidAccessError,InvalidStateError,RangeError,TypeError,ok,InvalidStateError,RangeError,ok,InvalidStateError,InvalidStateError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError"
+    assert audio_result("""
+        const c = new OfflineAudioContext(1, 1, 8000), s = level(c, 1), a = c.createGain(), b = c.createGain();
+        s.connect(a).connect(b).connect(a); b.connect(c.destination); s.start();
+        return c.startRendering().then(() => 'rendered', e => e.name);
+        """)? == "NotSupportedError"
+    assert audio_result("""
+        const c = new OfflineAudioContext(1, 1, 8000), s = level(c, 1), a = c.createGain(), b = c.createGain();
+        s.connect(a).connect(b).connect(a); s.connect(c.destination); s.start();
+        return samples(c);
+        """)? == "1"
+    }
+}
+
+test "audio parameters keep their range and identity" {
+    provide { jsjit.RunGenerated.Off } {
+    assert audio_result("""
+        const c = new OfflineAudioContext(1, 1, 8000), o = c.createOscillator(), g = c.createGain();
+        o.frequency.value = -1e6; o.detune.value = 1e7; g.gain.value = .5; o.type = 'x';
+        const f = [o.frequency, o.detune, g.gain].map(p => [p.value, p.defaultValue, p.minValue, p.maxValue].join(' '));
+        return [...f, g.gain === g.gain, g.context === c, o.type, new OscillatorNode(c, { frequency: 10 }).frequency.value,
+            o instanceof AudioScheduledSourceNode, c.createBufferSource() instanceof AudioNode, c.destination.numberOfInputs, typeof AudioContext].join();
+        """)? == "-4000 440 -4000 4000,153600 0 -153600 153600,0.5 1 -3.4028234663852886e+38 3.4028234663852886e+38,true,true,sine,10,true,true,1,undefined"
+    }
+}
