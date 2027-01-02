@@ -303,7 +303,9 @@ priv fn call_accessor(mut rt: Runtime, f: Value, o: Value, x: Value, get: bool, 
                 (!rt.recursion_guard || rt.depth < rt.native_limit) {
                 let info: view Func = rt.funcs[n]
                 let kind = info.direct & 7
-                if (kind == DIRECT_STRICT || kind == DIRECT_SLOPPY) && info.realm == rt.realm &&
+                // Built-in text may reconstruct its original native window at args-2.
+                // A property instruction lends just one register, not that window.
+                if info.first_site != NIL && (kind == DIRECT_STRICT || kind == DIRECT_SLOPPY) && info.realm == rt.realm &&
                     rt.frames.len() < 15999 && at.to_u64() + info.regs.to_u64() <= rt.max_stack {
                     // The receiver is an object. PUT lends its source as the sole argument;
                     // discard the return in the callee's freed first register, not the source.
@@ -344,10 +346,14 @@ priv fn call_accessor(mut rt: Runtime, f: Value, o: Value, x: Value, get: bool, 
     rt.top = top + 2 + argc
     defer { rt.top = top }
     if rt.top > rt.stack.len() { rt.reserve_stack(rt.top) }
-    rt.stack[top] = f
-    rt.stack[top + 1] = o
-    if !get { rt.stack[top + 2] = x }
-    native_window(mut rt, f, top + 2, argc)?
+    {
+        let w = rt.stack.items.slice_mut(top.to_u64(),rt.top.to_u64())
+        w[0] = f
+        w[1] = o
+        if !get { w[2] = x }
+    }
+    let raw = rt.heap[f.ix() + 2]
+    native_window(mut rt, raw, top + 2, argc)?
 }
 
 priv fn method_lookup(mut rt: Runtime, site: u32, receiver: Value) -> Value needs { jsjit.RunGenerated } fails { Throw } {

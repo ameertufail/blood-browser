@@ -153,6 +153,8 @@ priv struct CdpPageConfig {
     height: u32 = 600
     user_agent: str = ""
     language: str = ""
+    /// Time zone of pages without an override, from the page process's `TZ`. Empty is UTC.
+    timezone: str = ""
     proxy: str = ""
     no_proxy: str = ""
     insecure: bool = false

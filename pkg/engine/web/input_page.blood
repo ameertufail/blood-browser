@@ -59,6 +59,8 @@ priv struct InputState {
     ahead_until: u64 = 0
     ahead_node: base.NodeId = base.NO_NODE
     ahead_focus: u64 = 0
+    /// The option of a list box that is pressed.
+    row: base.NodeId = base.NO_NODE
 }
 
 pub struct Upload {

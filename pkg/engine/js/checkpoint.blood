@@ -149,6 +149,7 @@ pub fn copy_checkpoint(move source: Runtime, move h: web.Host, mut originals: Ve
     rt.made_at = source.made_at
     rt.random = source.random
     rt.date_zone = source.date_zone.clone()
+    rt.intl_zones = source.intl_zones.clone()
     originals.push_linear(move source)
     copies.push_linear(move rt)
 }

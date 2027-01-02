@@ -55,6 +55,8 @@ pub struct Node {
     pub classes: Vec<base.Atom> = []
     /// Text of a text, comment or CDATA node. A doctype keeps "public\0system" here.
     pub text: str = ""
+    /// Last CSSOM declaration, independent of the attribute text if CSP rejected a replacement.
+    pub cssom_style: str = ""
     /// `<template>` content.
     pub content: base.NodeId = base.NO_NODE
     /// The shadow root this element hosts, and for a shadow root, its host.
