@@ -30,6 +30,7 @@ priv layer Generated: jsjit.RunGenerated needs { jsjit.PageProcess, Machine } {
         Machine.run(generation,mut regs,mut heap,fuel,mut control,mut frames,latin,wide)
     }
     fn resident_bytes() -> Option<u64> { jsjit.PageProcess.resident_bytes() }
+    fn stack_left() -> Option<u64> { jsjit.PageProcess.stack_left() }
     fn native(mut rt: js.Runtime, module: u32, id: u32, base: u32, argc: u32) -> bool {
         provide { Generated } { js.invoke_native(mut rt, module, id, base, argc) }
     }
