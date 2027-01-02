@@ -231,11 +231,30 @@ pub fn AnimationPlaybackEvent_timeline_time(mut rt: js.Runtime, this: Handle) ->
     if v.is_number() { .Some(v.as_num()) } else { .None }
 }
 
+/// A finished animation stays in the list. Only a scroll timeline can
+/// bring it back from its end without a new play or a change to the effect.
+priv fn motion_active(h: Host) -> bool {
+    for x in h.cssom.anims {
+        if x.doc != h.at { continue }
+        if !(x.pending is .None) || x.start is .Some(_) && (!x.ended || x.scroll.is_some()) { return true }
+    }
+    false
+}
+
+/// Promises and events of this document's animations that wait for a frame.
+priv fn motion_queued(h: Host) -> bool {
+    for n in h.cssom.playback { if n.doc == h.at { return true } }
+    for e in h.cssom.motion_events { if e.doc == h.at { return true } }
+    for n in h.cssom.notes { if h.cssom.anims[note_anim(n)].doc == h.at { return true } }
+    false
+}
+
 /// The part of the frame that is about animations: pending ones begin, finished ones are noticed,
-/// events go out.
-pub fn motion_step(mut rt: js.Runtime, stamp: f64) needs { jsjit.RunGenerated } {
+/// events go out. True when a script could hear of it.
+pub fn motion_step(mut rt: js.Runtime, stamp: f64) -> bool needs { jsjit.RunGenerated } {
     if stamp > rt.host.cssom.clock { rt.host.cssom.clock = stamp }
-    if rt.host.cssom.anims.is_empty() && rt.host.cssom.playback.is_empty() { return }
+    if rt.host.cssom.anims.is_empty() && rt.host.cssom.playback.is_empty() { return false }
+    let told = motion_queued(rt.host)
     flush_notes(mut rt, true)
     let asked = rt.host.cssom.playback.len()
     // A script may await ready before reading any geometry. Discover the
@@ -251,8 +270,12 @@ pub fn motion_step(mut rt: js.Runtime, stamp: f64) needs { jsjit.RunGenerated } 
     flush_notes(mut rt)
     let css = rt.host.cssom.motion_events.len()
     settle(mut rt)
+    // A CSS phase change or replacement can queue an event even when
+    // no animation was running at the start of this frame.
+    if motion_queued(rt.host) { told = true }
     send_events(mut rt, asked, css)
     release_ended(mut rt)
+    told
 }
 pub fn begin_pending(mut h: Host, scrolled: bool = true) {
     let doc = h.at
@@ -337,11 +360,7 @@ priv fn observable_motion(rt: js.Runtime, e: Effect) -> bool {
 /// Milliseconds until something will happen to an animation of this document; `None` for never.
 pub fn motion_due(rt: js.Runtime) -> Option<f64> {
     let h: view Host = rt.host
-    // Those of other documents wait for frames of their own.
-    for n in h.cssom.playback { if n.doc == h.at { return .Some(0.0) } }
-    for e in h.cssom.motion_events { if e.doc == h.at { return .Some(0.0) } }
-    for n in h.cssom.notes { if h.cssom.anims[note_anim(n)].doc == h.at { return .Some(0.0) } }
-    if pending_range(h) { return .Some(0.0) }
+    if motion_queued(h) || pending_range(h) { return .Some(0.0) }
     let best: Option<f64> = .None
     let speed = timeline_rate(h)
     let seen = watched(h)

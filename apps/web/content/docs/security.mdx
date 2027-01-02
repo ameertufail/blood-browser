@@ -64,8 +64,9 @@ page take over its process, that process still can't open your SSH keys,
 documents or configuration files.
 
 Page processes can then read only `/usr`, `/lib`, font folders and font
-configuration, certificates, name lookup settings such as `/etc/hosts`,
-`/dev/urandom` and their own entries in `/proc`. They can change files
+configuration, time zone folders (`/etc/zoneinfo` and `TZDIR`),
+certificates, name lookup settings such as `/etc/hosts`, `/dev/urandom`
+and their own entries in `/proc`. They can change files
 only in Blood Browser's cache folder, `~/.cache/blood-browser`, which
 other runs of the browser read too.
 
@@ -90,6 +91,10 @@ It doesn't cover:
 
 If `/etc/resolv.conf` or a font folder is replaced or added while the
 service runs, restart the service.
+
+Page processes can't start programs. If `/etc/resolv.conf` names a
+link-local server with a zone, such as `fe80::1%eth0`, names are looked up
+by a helper program, so they don't resolve in the sandbox.
 
 ## Open addresses from other people
 

@@ -37,7 +37,7 @@ priv fn boxes_of(doc:dom.Document,parent:base.NodeId,styles:css.Styles,replaced:
         exprs:css.Styles { shapes:styles.shapes.clone(),of_node:[],pool:[],texts:[],pseudos:Map.new(),exprs:styles.exprs.clone(),strings:[],version:styles.version }
         quirks:doc.quirks is .Yes, quirky_lines:!(doc.quirks is .No), ifcs:Vec.with_capacity(hint / 4), items:Vec.with_capacity(hint)
         segs:Vec.with_capacity(hint), runs:Vec.with_capacity(hint / 2), cuts:Vec.with_capacity(hint), oof:[], sticky:[]
-        flex:[], grids:[], grid_of:Map.new(), pieces:[], ibs:[], line_stack:[], open:[], order:[]
+        flex:[], grids:[], grid_of:base.IdIndex {}, pieces:[], ibs:[], line_stack:[], open:[], order:[]
     }
     c.ls.reserve(std.num.min(styles.pool.len() + styles.texts.len(), hint))
     let root = c.add_box(LBox { kind:.Viewport, style:NONE, w:v.w,h:v.h },0,W_ROOT)
@@ -54,7 +54,7 @@ priv fn boxes_of(doc:dom.Document,parent:base.NodeId,styles:css.Styles,replaced:
         }
     }
     c.build(mut builder,doc,styles,replaced)
-    c.t.generated.for_each { b, item =>
+    c.t.generated.entries.for_each { b, item =>
         if o.generated.lookup((c.t.boxes[b].style,item)) is .Some(size) { c.w[b].nat = size }
     }
     for grid in c.grids {
@@ -558,11 +558,13 @@ priv fn reach_out(mut c:Ctx,styles:css.Styles,b:u32) {
     let h = x.h
     let l: f32 = 0.0
     let t: f32 = 0.0
-    if c.st(b).overflow_x is .Visible || c.has(b,W_VIEWPORT_OVERFLOW) {
+    // What paint containment clips can't be scrolled to either.
+    let contained = c.st(b).contain & 4 != 0 && !(x.kind is .Inline | .Text | .TableRow | .TableGroup | .TableColumn)
+    if !contained && (c.st(b).overflow_x is .Visible || c.has(b,W_VIEWPORT_OVERFLOW)) {
         if x.scroll_back & 1 == 0 { w = fmax(w,x.scroll_w + x.border.l) }
         l = fmax(0.0,c.before[b].x - x.border.l)
     }
-    if c.st(b).overflow_y is .Visible || c.has(b,W_VIEWPORT_OVERFLOW) {
+    if !contained && (c.st(b).overflow_y is .Visible || c.has(b,W_VIEWPORT_OVERFLOW)) {
         if x.scroll_back & 2 == 0 { h = fmax(h,x.scroll_h + x.border.t) }
         t = fmax(0.0,c.before[b].y - x.border.t)
     }

@@ -46,7 +46,10 @@ pub fn Runtime.chars(mut rt: Runtime, v: Value) -> Chars {
     Chars { off: rt.heap[v.ix() + 1].to_u32(), len: h.to_u32(), wide: h & HF_WIDE != 0 }
 }
 
-@inline
+// Keep the allocator shared. With two specializations of text operations,
+// moving a shard boundary otherwise changes which callers inline it,
+// including callers that never have permission to enter the tier.
+@inline(never)
 priv fn string_cell(mut rt: Runtime, off: u32, len: u32, wide: bool) -> Value {
     let at = rt.alloc(2)
     rt.heap[at] = head(KIND_STRING, len, 2) | (if wide { HF_WIDE } else { 0 })
@@ -216,6 +219,17 @@ priv fn push_utf8(rt: Runtime, c: Chars, mut out: Vec<u8>, lone: bool) {
     }
 }
 
+/// Ropes up to this many units are only made by compiled code, and are written out before they become part of a
+/// longer text: see `plus_routine` in baseline.blood.
+/// Taking one apart takes at most two steps for each of its units.
+priv const SHORT_ROPE: u32 = 1024
+
+@inline(never)
+priv fn flatten_short(mut rt: Runtime, v: Value) {
+    let h = rt.heap[v.ix()]
+    if h & HF_ROPE != 0 && h.to_u32() <= SHORT_ROPE { flatten(mut rt, v.ix()) }
+}
+
 /// `a + b` for two strings. A result too long for a string is a RangeError.
 @inline
 @overflow(wrap)
@@ -226,6 +240,12 @@ pub fn Runtime.concat(mut rt: Runtime, a: Value, b: Value) -> Value needs { jsji
     let lb = hb.to_u32()
     if la == 0 { return b }
     if lb == 0 { return a }
+    if (ha | hb) & HF_ROPE != 0 && (la <= SHORT_ROPE || lb <= SHORT_ROPE) {
+        flatten_short(mut rt, a)
+        flatten_short(mut rt, b)
+        ha = rt.heap[a.ix()]
+        hb = rt.heap[b.ix()]
+    }
     if (ha | hb) & (HF_WIDE | HF_ROPE) == 0 {
         let oa = rt.heap[a.ix() + 1].to_u32()
         let end = rt.latin.len().to_u32()
@@ -235,8 +255,18 @@ pub fn Runtime.concat(mut rt: Runtime, a: Value, b: Value) -> Value needs { jsji
             return string_cell(mut rt, oa, la + lb, false)
         }
         if la + lb <= 256 {
-            append_latin(mut rt, oa, la)
-            append_latin(mut rt, rt.heap[b.ix() + 1].to_u32(), lb)
+            if jsjit.RunGenerated.enabled() {
+                // In the generated specialization append_latin is out of
+                // line. Reserve both pieces once; keep offsets, not views,
+                // across growth of the shared text.
+                let ob = rt.heap[b.ix() + 1].to_u32()
+                latin_room(mut rt, (la + lb).to_u64())
+                std.buf.copy_within<u8>(mut rt.latin.items, end.to_u64(), oa.to_u64(), la.to_u64())
+                std.buf.copy_within<u8>(mut rt.latin.items, end.to_u64() + la.to_u64(), ob.to_u64(), lb.to_u64())
+            } else {
+                append_latin(mut rt, oa, la)
+                append_latin(mut rt, rt.heap[b.ix() + 1].to_u32(), lb)
+            }
             return string_cell(mut rt, end, la + lb, false)
         }
     }
@@ -278,8 +308,7 @@ priv fn concat_slow(mut rt: Runtime, a: Value, b: Value) -> Value needs { jsjit.
     // A compact rope must also fit when a consumer asks for its flat text.
     let bytes = if (ha | hb) & HF_WIDE != 0 { len * 2 } else { len }
     if bytes > rt.heap_limit {
-        rt.terminated = true
-        fail rt.range_error("JavaScript string exceeds heap limit")
+        fail rt.stop_for_memory("JavaScript string exceeds heap limit")
     }
     if (ha | hb) & HF_ROPE == 0 {
         // Here at least one is wide, or both are long.

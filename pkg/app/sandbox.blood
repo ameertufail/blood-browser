@@ -33,9 +33,9 @@ priv const SANDBOX_READ: u64 = FS_READ_FILE | FS_READ_DIR
 /// What replacing a file through a temporary one beside it takes.
 priv const SANDBOX_CACHE: u64 = SANDBOX_READ | FS_WRITE_FILE | FS_REMOVE_FILE | FS_MAKE_REG | FS_TRUNCATE
 
-/// What a worker reads during its life besides fonts. Missing ones are skipped.
+/// What a worker reads during its life besides fonts and time zones. Missing ones are skipped.
 priv const SANDBOX_READS: [str; 17] = [
-    // Time zones, shared fonts and certificates, and libraries the C library loads late.
+    // Shared fonts, time zones and certificates, and libraries the C library loads late.
     "/usr", "/lib", "/lib64", "/etc/ld.so.cache"
     // Trusted certificates: where std looks, and where distributions' links there lead.
     "/etc/ssl/certs", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem", "/etc/pki/tls/certs", "/etc/pki/tls/cacert.pem"
@@ -71,6 +71,7 @@ priv fn sandbox_version() -> i64 needs { Sys } fails { ApiError } {
 priv fn sandbox_rules() -> Vec<SandboxRule> needs { std.sys.Env, std.sys.Fs } {
     let rules: Vec<SandboxRule> = []
     for p in SANDBOX_READS { rules.push(SandboxRule { path: p.clone(), rights: SANDBOX_READ }) }
+    for p in web.zone_roots(std.sys.Env.var("TZDIR") ?? "") { rules.push(SandboxRule { path: p.clone(), rights: SANDBOX_READ }) }
     let config = net.host_paths(net.Config {})
     for p in net.font_paths(config) { rules.push(SandboxRule { path: p.clone(), rights: SANDBOX_READ }) }
     if !config.profile_dir.is_empty() {

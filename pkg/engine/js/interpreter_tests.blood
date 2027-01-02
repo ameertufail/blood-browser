@@ -581,3 +581,59 @@ test "a small unnamed primitive keeps its separate source and result budgets" {
     assert !rt.terminated
     }
 }
+
+test "stack arrays survive growth and rest omission and spread respect observable reads" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_script("""
+        function pack(x,...tail){return [x,tail,()=>tail.length]}
+        let [first,a,size]=pack(1,2,3);
+        a.push(4,5,6);
+        let b=[,7], hits=0;
+        Object.setPrototypeOf(b,{__proto__:Array.prototype,get 0(){hits++;b[1]=8;return 9}});
+        let {x,...rest}={x:1,get y(){hits++;return 10}};
+        let o={...rest,y:11,...{z:12}};
+        [first,size(),...b,o.y,o.z,hits,pack(1)[1].length].join(',')
+        """, "1,5,9,8,11,12,2,0")?
+    }
+}
+
+test "case conversion, primitive searches and string keyed collections" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_script("""
+        let m=new Map(), s=new Set(), k='a'.repeat(50)+'b';
+        m.set(k,1).set(k.slice(0,50)+'b',2);
+        s.add(k).add(k.slice(0,50)+'b');
+        [m.size,m.get(k),s.size,s.has(k),'ß'.toUpperCase(),'A0z'.toLowerCase(),
+         'abc'.includes(''),'abc'.indexOf('bc'),'abc'.startsWith('abcd'),
+         'abc'.includes({toString(){return 'bc'}})].join(',')
+        """, "1,2,1,true,SS,a0z,true,1,false,true")?
+    }
+}
+
+test "wide JSON siblings can change order, repeat keys and nest" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_script("""
+        let a=JSON.parse('[{"a":1,"b":2,"c":3,"d":4,"e":[5]},{"a":6,"b":7,"c":8,"d":9,"e":[10]},{"b":1,"a":2,"b":3}]');
+        [a[0].e[0],a[1].e[0],Object.keys(a[2]).join(''),a[2].b].join(',')
+        """, "5,10,ba,3")?
+    }
+}
+
+test "spread guards iterator hooks and proxy checks follow trap mutations" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_script("""
+        let a=[1,2], b=[...a,3];
+        a[Symbol.iterator]=function*(){yield 4};
+        let c=[...a], p=Object.getPrototypeOf([][Symbol.iterator]()), orig=p.next;
+        p.next=function(){return {done:true}};
+        let d=[...b]; p.next=orig;
+        let caught=false;
+        let q=new Proxy({x:1},{get(t,k){
+          Object.defineProperty(t,k,{configurable:false,writable:false});
+          return 2;
+        }});
+        try { q.x } catch(e){ caught=e instanceof TypeError }
+        [b.length,c[0],d.length,caught].join(',')
+        """, "3,4,0,true")?
+    }
+}

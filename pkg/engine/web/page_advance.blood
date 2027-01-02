@@ -68,6 +68,7 @@ priv fn jump(mut h: Host, d: u64) {
     for realm in mut h.platform.parked { realm.epoch = realm.epoch.saturating_sub(d) }
     for doc in h.scheduler.ticks.keys() {
         if h.scheduler.ticks.lookup(doc) is .Some(tick) { h.scheduler.ticks.insert(doc, tick.saturating_sub(d)) }
+        if h.scheduler.heard_ticks.lookup(doc) is .Some(tick) { h.scheduler.heard_ticks.insert(doc, tick.saturating_sub(d)) }
     }
     for a in mut h.scheduler.alarms {
         if a.at != std.u64.MAX { a.at -= std.num.min(d, a.at) }

@@ -1,5 +1,5 @@
-"""--sandbox-workers: pages with fonts, time zones and HTTPS render as without it, and a worker can't
-read a font outside the folders it was given.
+"""--sandbox-workers: pages with fonts, time zones (also from TZDIR) and HTTPS render as without it, and
+a worker can't read a font outside the folders it was given.
 
     python3 -B tests/service/sandbox.py BIN [HTTPS_URL]
 
@@ -36,6 +36,19 @@ def pages(*flags):
 for mode in ('--warm-workers', '--cold-workers'):
     assert pages(mode) == pages(mode, '--sandbox-workers'), mode
     print(mode, 'passed')
+
+with tempfile.TemporaryDirectory() as d:
+    # Another zone's rules under this name show that the folder itself was read.
+    (Path(d)/'Asia').mkdir()
+    shutil.copy('/usr/share/zoneinfo/America/New_York', Path(d)/'Asia/Tokyo')
+    usual = pages('--cold-workers')[2]
+    os.environ['TZDIR'] = d
+    for mode in ('--warm-workers', '--cold-workers'):
+        moved = pages(mode)[2]
+        assert moved != usual, moved
+        assert pages(mode, '--sandbox-workers')[2] == moved, mode
+    del os.environ['TZDIR']
+print('time zones from TZDIR passed')
 
 found = list(Path('/usr/share/fonts').rglob('*.ttf'))
 font = next((f for f in found if f.name in ('DejaVuSans.ttf', 'LiberationSans-Regular.ttf')), found[0])

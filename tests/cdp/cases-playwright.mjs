@@ -222,6 +222,15 @@ t('waitForFunction', async ({ page, eq }) => { await page.evaluate(() => { setTi
 t('a locator times out with a log', async ({ page, ok }) => { const e = await page.locator('.none').click({ timeout: 200 }).catch(e => e); ok(/Timeout 200ms exceeded/.test(e.message) && /waiting for locator/.test(e.message), e.message); });
 t('boundingBox', async ({ page, base, eq }) => { await page.goto(base + '/boxes'); eq(await page.locator('#box').boundingBox(), { x: 30, y: 40, width: 100, height: 50 }); });
 t('boundingBox of text in a scrolled box', async ({ page, eq }) => { await page.setContent(`<div id=box style="width:200px;overflow:hidden;white-space:nowrap"><span id=text>${'scrolled text '.repeat(10)}</span></div>`); await page.$eval('#box', e => { e.scrollLeft = 150; }); const b = await page.locator('#text').boundingBox(); eq(Math.round(b.x), await page.$eval('#text', e => Math.round(e.getBoundingClientRect().x))); });
+t('an SVG tspan shows inside its text', async ({ page, ok }) => { await page.setContent('<svg width=300 height=100><text id=label x=10 y=50 font-size=16>Month <tspan id=t>August</tspan></text></svg>'); ok(await page.locator('#t').isVisible()); const t = await page.locator('#t').boundingBox(); const text = await page.locator('#label').boundingBox(); ok(t && t.width > 0 && t.height > 0 && t.x >= text.x - 1 && t.x + t.width <= text.x + text.width + 1, JSON.stringify([t, text])); });
+t('SVG spans keep their own positions and hidden siblings have no box', async ({ page, ok }) => {
+  await page.setContent('<svg width="500" height="200"><g transform="translate(40 20) scale(2)"><text x="10" y="40"><tspan id="one">A</tspan><tspan id="two"><tspan id="nested">BBBB</tspan></tspan><tspan id="empty"></tspan><tspan id="none" style="display:none">X</tspan></text></g></svg>');
+  const box = id => page.locator('#' + id).boundingBox();
+  const a = await box('one'), b = await box('nested'), parent = await box('two');
+  ok(a && b && parent && a.x >= 59 && b.x >= a.x + a.width - 1 && b.width > a.width);
+  ok(Math.abs(parent.x - b.x) < 1 && Math.abs(parent.width - b.width) < 1);
+  ok(!await page.locator('#empty').isVisible() && !await page.locator('#none').isVisible());
+});
 t('getAttribute, innerHTML, inputValue', async ({ page, base, eq }) => { await page.goto(base + '/form'); eq(await page.getAttribute('#email', 'placeholder'), 'you@example.com'); await page.fill('#name', 'q'); eq(await page.inputValue('#name'), 'q'); await page.goto(base + '/'); eq(await page.innerHTML('ul'), '<li>a</li><li>b</li><li>c</li>'); });
 
 // Actions
@@ -312,6 +321,135 @@ t('click a long name that its box cuts off', async ({ page, eq }) => { await pag
 
 // Pictures
 t('screenshot', async ({ page, base, eq }) => { await page.setViewportSize({ width: 400, height: 250 }); await page.goto(base + '/boxes'); eq(size(await page.screenshot()), [400, 250]); });
+t('screenshot presents a pending frame before reading pixels', async ({ context, page, ok }) => {
+  const { decode } = await import('../lab/png.mjs');
+  const session = await context.newCDPSession(page);
+  await page.setViewportSize({ width: 240, height: 160 });
+  await page.setContent(`<style>
+    body { background: black }
+    #panel { position: fixed; inset: 20px; background: lime; opacity: 0 }
+    #panel.enter { animation: reveal 1ms linear both }
+    @keyframes reveal { from { opacity: 0 } to { opacity: 1 } }
+  </style><div id="panel"></div>`);
+  // Opacity zero still has a visible box. Arm the entry from a frame so
+  // the change is pending at the next rendering opportunity.
+  await page.locator('#panel').waitFor({ state: 'visible' });
+  await session.send('Runtime.evaluate', { awaitPromise: true, expression: `
+    new Promise(resolve => requestAnimationFrame(() => {
+      requestAnimationFrame(() => document.getElementById('panel').className = 'enter');
+      resolve(true);
+    }))` });
+  const { data } = await session.send('Page.captureScreenshot', { format: 'png' });
+  const image = decode(Buffer.from(data, 'base64'));
+  ok(image.data[4 * (80 * image.w + 120) + 1] > 200, 'captured the transparent preparation frame');
+});
+// Arm from inside the previous frame: the callback is pending when
+// the command returns, rather than eligible for an unused refresh tick.
+async function armCaptureFrame(session, body) {
+  const result = await session.send('Runtime.evaluate', { awaitPromise: true, expression: `
+    new Promise(resolve => requestAnimationFrame(() => {
+      requestAnimationFrame(() => { ${body} });
+      resolve(true);
+    }))` });
+  if (result.exceptionDetails) throw Error(result.exceptionDetails.text);
+}
+
+t('capture turn: slow frame finishes and the page remains live', async ({ context, page, ok, eq }) => {
+  const { decode } = await import('../lab/png.mjs');
+  await page.setViewportSize({ width: 240, height: 160 });
+  await page.setContent('<body style="background:black">');
+  const session = await context.newCDPSession(page);
+  await armCaptureFrame(session, `
+    const start = performance.now();
+    while (performance.now() - start < 150) {}
+    document.body.style.background = 'lime';
+    window.finished = true;
+  `);
+  const start = performance.now();
+  const { data } = await session.send('Page.captureScreenshot');
+  ok(performance.now() - start >= 130, 'capture returned before the frame');
+  const image = decode(Buffer.from(data, 'base64'));
+  eq(image.data[4 * (80 * image.w + 120) + 1], 255);
+  eq(await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve(window.finished)))), true);
+});
+
+for (const capture of [false, true]) {
+  t('capture turn: script watchdog with capture=' + capture, async ({ context, page, eq }) => {
+    const session = await context.newCDPSession(page);
+    // The per-turn script budget is Blood-specific. Never hang Chrome.
+    if (!await session.send('Blood.getJitStats').catch(() => null)) return;
+    await armCaptureFrame(session, `
+      window.ran = 1;
+      requestAnimationFrame(() => window.recovered = true);
+      while (true) {}
+      window.ran = 2;
+    `);
+    if (capture) await session.send('Page.captureScreenshot');
+    // Ask from outside. waitForFunction polls from a frame callback of its own, and a callback that waits for the
+    // same frame as the one that is stopped is not run, so that poll can be lost.
+    const end = Date.now() + 15000;
+    let recovered = false;
+    while (!recovered && Date.now() < end) {
+      recovered = await page.evaluate(() => window.recovered === true);
+      if (!recovered) await new Promise(r => setTimeout(r, 50));
+    }
+    eq(recovered, true);
+    eq(await page.evaluate(() => window.ran), 1);
+    eq(await page.evaluate(() => new Promise(r => setTimeout(() => r(42), 0))), 42);
+  // The watchdog alone takes five seconds, which leaves too little of the usual limit on a busy machine.
+  }, { timeout: 20000 });
+}
+
+t('capture turn: a repeating frame does not starve readback', async ({ page, ok }) => {
+  await page.setViewportSize({ width: 160, height: 100 });
+  await page.evaluate(() => new Promise(resolve => {
+    window.framesSeen = 0;
+    requestAnimationFrame(function tick() {
+      window.framesSeen++;
+      requestAnimationFrame(tick);
+      resolve();
+    });
+  }));
+  const start = performance.now();
+  await page.screenshot();
+  // Allow for transport and image encoding, not an unbounded RAF drain.
+  ok(performance.now() - start < 1000, 'capture waited for an idle page');
+  ok(await page.evaluate(() => window.framesSeen > 1));
+});
+
+t('capture turn: dialog from the pending callback', async ({ page, context, eq }) => {
+  const session = await context.newCDPSession(page);
+  const seen = [];
+  page.on('dialog', async d => { seen.push(d.message()); await d.accept(); });
+  await armCaptureFrame(session, "alert('paint'); window.done = true;");
+  await session.send('Page.captureScreenshot');
+  await page.waitForFunction(() => window.done);
+  eq(seen, ['paint']);
+});
+
+t('capture turn: navigation from the pending callback', async ({ page, context, base, eq }) => {
+  await page.goto(base + '/');
+  const session = await context.newCDPSession(page);
+  const arrived = page.waitForURL('**/second');
+  await armCaptureFrame(session, "location.href = '/second';");
+  await session.send('Page.captureScreenshot');
+  await arrived;
+  eq(await page.title(), 'Second');
+});
+
+t('capture turn: pending callback closes its popup', async ({ page, context, eq }) => {
+  const popup = page.waitForEvent('popup');
+  await page.evaluate(() => { window.open('about:blank'); });
+  const child = await popup;
+  const session = await context.newCDPSession(child);
+  const closed = child.waitForEvent('close');
+  await armCaptureFrame(session, 'window.close();');
+  await session.send('Page.captureScreenshot').catch(e => {
+    if (!/closed|detached/i.test(e.message)) throw e;
+  });
+  await closed;
+  eq(await page.evaluate(() => 21 * 2), 42);
+});
 t('full page and element screenshots', async ({ page, base, eq, ok }) => { await page.goto(base + '/tall'); const [, h] = size(await page.screenshot({ fullPage: true })); ok(h > 3000 && h < 3100, h); await page.goto(base + '/boxes'); eq(size(await page.locator('#box').screenshot()), [100, 50]); });
 t('clip and JPEG screenshots', async ({ page, base, eq }) => { await page.goto(base + '/boxes'); eq(size(await page.screenshot({ clip: { x: 0, y: 0, width: 50, height: 20 } })), [50, 20]); eq((await page.screenshot({ type: 'jpeg' })).subarray(0, 2).toString('hex'), 'ffd8'); });
 t('screencast updates do not consume child resize events', async ({ context, page, eq }) => {
@@ -456,6 +594,30 @@ t('route on a context, and unroute', async ({ page, context, base, eq }) => { le
 
 // Contexts
 t('user agent, locale, viewport options', async ({ browser, base, eq, ok }) => { const c = await browser.newContext({ userAgent: 'Lab/2', locale: 'de-DE', viewport: { width: 333, height: 222 } }); const p = await c.newPage(); await p.goto(base + '/headers'); ok((await p.textContent('#h')).includes('Lab/2')); eq(await p.evaluate(() => [navigator.userAgent, navigator.language, innerWidth, innerHeight]), ['Lab/2', 'de-DE', 333, 222]); eq(await p.evaluate(() => (1234.5).toLocaleString()), '1.234,5'); await c.close(); });
+t('a page stays visible while another one opens', async ({ page, context, base, eq, ok }) => {
+  await page.goto(base + '/');
+  await page.evaluate(() => {
+    window.changes = []; window.polls = 0;
+    document.addEventListener('visibilitychange', () => changes.push(document.visibilityState));
+    setInterval(() => { if (document.visibilityState === 'visible') polls++; }, 10);
+  });
+  const other = await context.newPage(); await other.goto(base + '/second');
+  const before = await page.evaluate(() => polls);
+  await page.waitForFunction(n => polls > n + 3, before, { timeout: 3000 });
+  eq(await page.evaluate(() => [document.hidden, document.hasFocus(), changes]), [false, true, []]);
+  eq(await other.evaluate(() => document.visibilityState), 'visible');
+  await other.close();
+});
+t('a second session cannot turn off Playwright\'s focus emulation', async ({ page, context, base, eq }) => {
+  await page.goto(base + '/');
+  await page.evaluate(() => { window.changes = []; document.addEventListener('visibilitychange', () => changes.push(document.visibilityState)); });
+  const other = await context.newPage();
+  const cdp = await context.newCDPSession(page);
+  for (const enabled of [false, true]) await cdp.send('Emulation.setFocusEmulationEnabled', { enabled });
+  // Playwright's own session still requests focus.
+  eq(await page.evaluate(() => changes), []);
+  await other.close();
+});
 t('timezone option', async ({ browser, eq }) => { const c = await browser.newContext({ timezoneId: 'Asia/Tokyo' }); const p = await c.newPage(); eq(await p.evaluate(() => [new Date(0).getHours(), Intl.DateTimeFormat().resolvedOptions().timeZone]), [9, 'Asia/Tokyo']); await c.close(); });
 t('device scale and mobile options', async ({ browser, base, eq }) => { const c = await browser.newContext({ viewport: { width: 100, height: 50 }, deviceScaleFactor: 3 }); const p = await c.newPage(); await p.goto(base + '/boxes'); eq(await p.evaluate(() => devicePixelRatio), 3); eq(size(await p.screenshot()), [300, 150]); await c.close(); });
 t('color scheme and reduced motion', async ({ browser, page, eq }) => { const c = await browser.newContext({ colorScheme: 'dark', reducedMotion: 'reduce' }); const p = await c.newPage(); eq(await p.evaluate(() => [matchMedia('(prefers-color-scheme: dark)').matches, matchMedia('(prefers-reduced-motion: reduce)').matches]), [true, true]); await c.close(); await page.emulateMedia({ media: 'print' }); eq(await page.evaluate(() => matchMedia('print').matches), true); });
@@ -586,6 +748,26 @@ t('Animation.setPlaybackRate runs the same animation to completion', async ({ pa
 
 // Wider ground
 t('download by attachment', async ({ page, base, eq }) => { await page.goto(base + '/downloads'); const [d] = await Promise.all([page.waitForEvent('download'), page.click('#att')]); eq(d.suggestedFilename(), 'data.bin'); eq([...fs.readFileSync(await d.path())], [0, 1, 2, 250, 251]); eq(page.url(), base + '/downloads'); });
+for (const [name, start] of Object.entries({
+  'src': () => { document.querySelector('iframe').src = '/file.bin'; },
+  'form': () => { const f = document.createElement('form'); f.action = '/file.bin'; f.target = 'sink'; document.body.append(f); f.submit(); },
+  'src, removed on load': () => { const f = document.querySelector('iframe'); f.onload = () => f.remove(); f.src = '/file.bin'; },
+  'blob': () => { document.querySelector('iframe').src = URL.createObjectURL(new Blob([new Uint8Array([0, 1, 2, 250, 251])], { type: 'application/octet-stream' })); },
+})) t(`download in a frame by ${name}`, async ({ page, base, eq }) => {
+  await page.goto(base + '/downloads');
+  await page.evaluate(() => { const f = document.createElement('iframe'); f.name = 'sink'; f.hidden = true; document.body.append(f); });
+  const [d] = await Promise.all([page.waitForEvent('download'), page.evaluate(start)]);
+  if (name !== 'blob') eq(d.suggestedFilename(), 'data.bin');
+  eq([...fs.readFileSync(await d.path())], [0, 1, 2, 250, 251]);
+  eq(page.url(), base + '/downloads');
+});
+t('download in a frame goes on when the page leaves', async ({ page, base, eq }) => {
+  await page.goto(base + '/downloads');
+  const [d] = await Promise.all([page.waitForEvent('download'), page.evaluate(() => { const f = document.createElement('iframe'); f.src = '/download-slow'; document.body.append(f); })]);
+  await page.goto(base + '/');
+  eq(await d.failure(), null);
+  eq(fs.readFileSync(await d.path(), 'utf8'), 'abcdef');
+});
 t('download by attribute and saveAs', async ({ page, base, eq }) => { await page.goto(base + '/downloads'); const [d] = await Promise.all([page.waitForEvent('download'), page.click('#attr')]); eq(d.suggestedFilename(), 'named.txt'); await d.saveAs('/tmp/cdp-saved.txt'); eq(fs.readFileSync('/tmp/cdp-saved.txt', 'utf8'), 'plain body'); });
 t('download a blob', async ({ page, base, eq }) => { await page.goto(base + '/downloads'); const [d] = await Promise.all([page.waitForEvent('download'), page.click('#blob')]); eq(d.suggestedFilename(), 'made.txt'); eq(fs.readFileSync(await d.path(), 'utf8'), 'made here'); });
 t('a POST form', async ({ page, base, eq }) => { await page.goto(base + '/post'); await page.click('#go'); await page.waitForURL('**/api/echo'); eq(JSON.parse(await page.textContent('body')).body, 'field=a+b%26c&t=x'); });
@@ -882,6 +1064,46 @@ t('HAR recording', async ({ browser, base, ok }) => { const c = await browser.ne
 // Worlds, windows and workers.
 t('isolated worlds: the page cannot disturb a library', async ({ page, base, eq }) => { await page.goto(base + '/'); await page.evaluate(() => { Array.prototype.map = () => { throw new Error('page'); }; Element.prototype.matches = () => false; JSON.stringify = () => 'page'; window.Promise = null; document.body.innerHTML = '<button>One</button><button>Two</button>'; }); eq(await page.locator('button').count(), 2); await page.getByRole('button', { name: 'Two' }).click(); eq(await page.locator('button:has-text("One")').count(), 1); });
 t('popup: opener, writing into it, closing it', async ({ page, base, eq }) => { await page.goto(base + '/'); const [p] = await Promise.all([page.waitForEvent('popup'), page.evaluate(() => { window.w = open('', 'side', 'width=320,height=240'); w.document.body.innerHTML = '<h1>Hi</h1>'; w.fromOpener = 5; })]); eq(await p.locator('h1').textContent(), 'Hi'); eq(await p.evaluate(() => [window.fromOpener, name, opener !== null, innerWidth]), [5, 'side', true, 320]); eq(await p.opener() === page, true); const gone = p.waitForEvent('close'); await page.evaluate(() => w.close()); await gone; eq(await page.evaluate(() => w.closed), true); });
+t('popup: what the opener left on the window survives its first same-origin page', async ({ page, base, eq }) => {
+  await page.goto(base + '/');
+  const [p] = await Promise.all([page.waitForEvent('popup'), page.evaluate(() => {
+    window.w = open('/slow?ms=200');
+    w.kept = 7;
+    w.setTimeout(() => { w.fired = true; }, 600);
+    w.addEventListener('ping', () => { w.heard = true; });
+    w.document.body.innerHTML = '<p id="old">Loading</p>';
+  })]);
+  await p.waitForURL('**/slow?ms=200');
+  await p.waitForLoadState();
+  await p.waitForFunction(() => window.fired, null, { timeout: 3000 });
+  eq(await page.evaluate(() => { w.dispatchEvent(new w.Event('ping')); return [w.kept, w.heard, !!w.document.querySelector('#old'), w.document.readyState]; }), [7, true, false, 'complete']);
+  await page.evaluate(() => { w.location.href = '/second'; });
+  await p.waitForURL('**/second');
+  eq(await page.evaluate(() => w.kept), undefined);
+});
+t('popup: navigating an explicitly opened blank page runs destination scripts in a fresh window', async ({ context, page, base, eq }) => {
+  await page.goto(base + '/');
+  for (const url of ['', 'about:blank']) {
+    const [p] = await Promise.all([page.waitForEvent('popup'), page.evaluate(url => {
+      window.w = open(url);
+      w.kept = 7;
+    }, url)]);
+    const cdp = await context.newCDPSession(p);
+    await cdp.send('Page.enable');
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.firstPath = location.pathname' });
+    await page.evaluate(() => { w.location.href = '/second'; });
+    await p.waitForURL('**/second');
+    eq(await p.evaluate(() => [window.kept ?? null, window.firstPath]), [null, '/second']);
+    await p.close();
+  }
+});
+t('popup: a page of another origin gets a window of its own', async ({ page, base, other, eq }) => {
+  await page.goto(base + '/');
+  const [p] = await Promise.all([page.waitForEvent('popup'), page.evaluate(u => { window.w = open(u); w.kept = 7; }, other + '/second')]);
+  await p.waitForURL('**/second');
+  await p.waitForLoadState();
+  eq(await p.evaluate(() => window.kept), undefined);
+});
 t('popup: messages both ways, and it survives its opener navigating', async ({ page, base, eq }) => { await page.goto(base + '/'); const [p] = await Promise.all([page.waitForEvent('popup'), page.evaluate(u => { window.got = new Promise(r => onmessage = e => r(e.data)); window.w = open(u); }, base + '/form')]); await p.waitForLoadState(); await p.evaluate(() => opener.postMessage({ n: 7 }, '*')); eq(await page.evaluate(() => got), { n: 7 }); await page.goto(base + '/second'); eq(await p.evaluate(() => 1 + 1), 2); eq(await p.locator('#name').count(), 1); });
 t('worker: evaluate, console, and its end', async ({ page, base, eq }) => { await page.goto(base + '/'); const said = page.waitForEvent('console', m => m.text() === 'from worker'); const [w] = await Promise.all([page.waitForEvent('worker'), page.evaluate(() => { window.k = new Worker(URL.createObjectURL(new Blob(['self.n = 40; console.log("from worker")']))); })]); eq((await said).text(), 'from worker'); eq(await w.evaluate(() => self.n + 2), 42); eq(page.workers().length, 1); const gone = w.waitForEvent('close'); await page.evaluate(() => k.terminate()); await gone; eq(page.workers().length, 0); });
 t('frames: a hundred navigations of one frame', async ({ page, base, eq }) => { await page.goto(base + '/'); eq(await page.evaluate(async () => { const f = document.createElement('iframe'); document.body.append(f); for (let i = 0; i < 100; i++) await new Promise(r => { f.onload = r; f.srcdoc = `<script>var n = ${i}<\/script>`; }); return f.contentWindow.n; }), 99); eq(page.frames().length, 2); });

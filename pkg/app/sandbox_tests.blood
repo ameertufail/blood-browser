@@ -17,6 +17,16 @@ test "the sandbox is off unless asked for" {
     }
 }
 
+test "the sandbox opens the folders that time zones are read from" {
+    provide { std.sys.Host } {
+        let rules = sandbox_rules()
+        for root in web.zone_roots(std.sys.Env.var("TZDIR") ?? "") {
+            assert rules.any({ r => r.path == root && r.rights == SANDBOX_READ })
+        }
+        assert rules.any({ r => r.path == "/etc/zoneinfo" })
+    }
+}
+
 /// Runs in a process of its own, as the sandbox can't be left. 0 when all is as it should be.
 priv fn sandbox_probe(dir: str, fonts: u64, roots: u64) -> i32 needs { std.sys.Host, std.os.Libc, Sys } {
     worker_limits(0)

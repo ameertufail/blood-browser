@@ -38,6 +38,24 @@ priv fn csp_parse(values: Vec<str>, report: bool, mut out: Vec<CspPolicy>) {
     }
 }
 
+priv fn sandbox_opaque(rule: CspRule) -> bool {
+    !rule.sources.any({ s => std.text.eq_ignore_ascii_case(s, "allow-same-origin") })
+}
+
+/// Decide whether the response needs a new origin before choosing the popup's window.
+priv fn csp_opaque_origin(headers: Vec<net.Header>) -> bool {
+    let policies: Vec<CspPolicy> = []
+    for field in headers {
+        if field.name == "content-security-policy" { csp_parse([field.value.clone()], false, mut policies) }
+    }
+    for policy in policies {
+        for rule in policy.rules {
+            if rule.name == "sandbox" && sandbox_opaque(rule) { return true }
+        }
+    }
+    false
+}
+
 /// Take up what came with the document's response.
 priv fn csp_document(mut h: Host, head: net.Head) {
     if h.tools.no_policies { return }
@@ -400,6 +418,11 @@ priv fn csp_request(mut h: Host, req: net.Request, what: Load) -> bool {
 
 /// Take the `style` attribute of `n` out of the cascade when no policy wants it there.
 priv fn csp_style_attribute(mut h: Host, n: base.NodeId) {
+    if !h.doc.nodes[n.ix].cssom_style.is_empty() { return }
+    check_style_text(mut h, n)
+}
+
+priv fn check_style_text(mut h: Host, n: base.NodeId) {
     let text = base.own(attr_or_empty(h.doc, n, base.atom.STYLE))
     // Nor a page that the browser makes around a text, a picture or a feed: the server's policy is about its own markup.
     if text == "" || h.view.self_made || csp_inline(mut h, "style-src-attr", n, text) { let _ = h.doc.unstyled.remove(n.ix) } else { let _ = h.doc.unstyled.insert(n.ix) }

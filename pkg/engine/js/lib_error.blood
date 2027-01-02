@@ -89,16 +89,25 @@ priv fn stack_data(mut rt: Runtime, o: Value, k: Key) -> Value {
     UNDEFINED
 }
 
-/// Return addresses of calls are recorded in compilation order. A runtime
-/// error not associated with a call falls back to the function position.
+/// A RET can also be the continuation of a call in the returned expression.
+/// Only a failure validating the result should use the return's own position.
+priv const FRAME_VALIDATING: u32 = 16
+
+/// Behind the code of a function stand the number of its calls and, for each in order, the return address and
+/// the position in the source. A runtime error not associated with a call falls back to the function position.
 priv fn stack_position(rt: Runtime, f: Frame, info: Func) -> u32 {
+    if f.flags & FRAME_VALIDATING != 0 {
+        let ins = rt.code[f.pc]
+        return if ins & 128 == 0 { (ins >> 16) & 255 } else { rt.code[f.pc + 2] }
+    }
     let lo: u64 = 0
-    let hi = rt.call_positions.len()
+    let calls = info.end.to_u64() + 1
+    let hi = rt.code[info.end].to_u64()
     while lo < hi {
         let mid = (lo + hi) / 2
-        let pair = rt.call_positions[mid]
-        if pair.0 == f.pc { return pair.1 }
-        if pair.0 < f.pc { lo = mid + 1 } else { hi = mid }
+        let at = calls + mid * 2
+        if rt.code[at] == f.pc { return rt.code[at + 1] }
+        if rt.code[at] < f.pc { lo = mid + 1 } else { hi = mid }
     }
     rt.units[info.unit].tree.funcs[info.index].from
 }
@@ -191,8 +200,9 @@ priv fn stack_location(mut u: Unit, pos: u32) -> str {
 /// The host needs the location of the actual call (reportError), not a
 /// user-overridable Error.stack or the document's URL.
 pub fn Runtime.caller_location(mut rt: Runtime) -> Option<(str, u32, u32)> {
-    if rt.frames.is_empty() { return .None }
-    let frame = rt.frames[rt.frames.len()-1]
+    let depth = rt.script_frame()
+    if depth == 0 { return .None }
+    let frame = rt.frames[depth-1]
     let info = rt.funcs[frame.func]
     let pos = stack_position(rt, frame, info)
     .Some(source_location(mut rt.units[info.unit], pos))
@@ -344,8 +354,9 @@ pub fn Runtime.error_summary(mut rt: Runtime, e: Value) -> str {
 
 /// Who called `eval`, for the places in the code it runs.
 priv fn eval_origin(mut rt: Runtime) -> str {
-    if rt.frames.is_empty() { return "" }
-    let frame = rt.frames[rt.frames.len() - 1]
+    let depth = rt.script_frame()
+    if depth == 0 { return "" }
+    let frame = rt.frames[depth - 1]
     let info = rt.funcs[frame.func]
     let func = rt.stack[frame.base + 3]
     let label = if rt.class_of(func) == CLASS_FUNCTION { rt.hidden(func, 4) } else { UNDEFINED }
@@ -389,6 +400,7 @@ priv fn stack_text(mut rt: Runtime, e: Value, skip: Value) -> Value needs { jsji
     for i in 0..rt.frames.len() {
         if left == 0 || text.len() > 1048576 { break }
         let frame = rt.frames[rt.frames.len() - 1 - i]
+        if is_selfhosted(rt, frame.func) { continue }
         let func = rt.stack[frame.base + 3]
         if skipping {
             if func == skip { skipping = false }
