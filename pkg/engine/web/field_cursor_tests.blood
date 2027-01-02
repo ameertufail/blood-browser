@@ -163,3 +163,11 @@ test "typing after a reset goes on at the end of the default" {
     }
     }
 }
+
+test "selection: bulk textarea removal clamps once even with a shadow tree" {
+    provide { jsjit.RunGenerated.Off } {
+    cursor_cases([
+        ("<textarea></textarea>", "const d = document.createDocumentFragment(); for (let i = 0; i < 2048; ++i) d.append('abcd'); e.append(d); back(e, 1, 8192); e.textContent = 'longer'", "0,0,none"),
+    ])?
+    }
+}

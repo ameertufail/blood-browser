@@ -250,7 +250,7 @@ priv fn clear_detached_modals(mut h: Host) {
     }
 }
 
-priv fn take_out(mut rt: js.Runtime, n: base.NodeId, record: bool, known: u32 = NO_SLOT) needs { jsjit.RunGenerated } {
+priv fn take_out(mut rt: js.Runtime, n: base.NodeId, record: bool, known: u32 = NO_SLOT, removing_all: bool = false) needs { jsjit.RunGenerated } {
     if registry_of(rt.host, n) == NO_SLOT && template_content(rt.host, rt.host.doc.root_of(n)) { left_template(mut rt.host, n) }
     let parent = rt.host.doc.at(n).parent
     if parent.is_none() { return }
@@ -262,7 +262,7 @@ priv fn take_out(mut rt: js.Runtime, n: base.NodeId, record: bool, known: u32 = 
     let connected = custom && rt.host.doc.is_connected(n)
     let slot = if rt.host.doc.shadows > 0 { slot_of(rt.host, n) } else { base.NO_NODE }
     rt.host.doc.remove(n)
-    let _ = textarea_text_changed(mut rt.host, parent, n)
+    if !removing_all { let _ = textarea_text_changed(mut rt.host, parent, n) }
     clear_detached_modals(mut rt.host)
     if rt.host.doc.shadows > 0 { slots_removed(mut rt, parent, n, slot) }
     if connected { custom_removed(mut rt, n) }
@@ -315,18 +315,21 @@ priv fn finish_replace_all(mut rt: js.Runtime, parent: base.NodeId, node: base.N
 priv fn remove_children(mut rt: js.Runtime, parent: base.NodeId) -> Vec<base.NodeId> needs { jsjit.RunGenerated } {
     let s: view DomState = rt.host.dom
     let slow = s.live_ranges > 0 || s.live_iterators > 0 || rt.host.doc.shadows > 0 || s.custom.active() || s.watched.len() > 0
+    let out: Vec<base.NodeId> = []
     if !slow {
-        let list = rt.host.doc.take_children(parent)
-        if rt.host.doc.is_element(parent, base.atom.TEXTAREA) { for n in list { if textarea_text_changed(mut rt.host, parent, n) { break } } }
+        out = rt.host.doc.take_children(parent)
         clear_detached_modals(mut rt.host)
         rt.host.after_removal()
-        return list
+    } else {
+        while rt.host.doc.at(parent).first.is_some() {
+            let c = rt.host.doc.at(parent).first
+            out.push(c)
+            take_out(mut rt, c, false, NO_SLOT, true)
+        }
     }
-    let out: Vec<base.NodeId> = []
-    while rt.host.doc.at(parent).first.is_some() {
-        let c = rt.host.doc.at(parent).first
-        out.push(c)
-        take_out(mut rt, c, false)
+    // Clamp once at the empty value, not by rebuilding every remaining suffix.
+    if rt.host.doc.is_element(parent, base.atom.TEXTAREA) {
+        for n in out { if textarea_text_changed(mut rt.host, parent, n) { break } }
     }
     out
 }
