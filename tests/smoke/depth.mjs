@@ -89,7 +89,7 @@ const EXPRESSION = `document.title + '|' + out.filter(function (l) { return !/ (
 // A recursion that a client's own script starts, not the page's.
 const OWN = `(function(){var n=0;function f(){n++;return JSON.parse('[1]',f)}try{f()}catch(e){return e.name+(n>200)}})()`;
 // A tree 500 levels deep can be walked with callbacks: which kinds can't? The usual stack is 8 MB.
-const LEVELS = `(function(){var n,go,bad=[],g=function(){return n-->0?go():0};var kinds={forEach:function(){[1].forEach(g)},map:function(){[1].map(g)},reduce:function(){[1,2].reduce(g)},sort:function(){[2,1].sort(g)},replace:function(){'ab'.replace(/a/,g)},'Reflect.apply':function(){Reflect.apply(g,1,[])},getter:function(){return({get a(){return g()}}).a}};for(var k in kinds){go=kinds[k];n=500;try{go()}catch(e){bad.push(k+' '+e.name+' '+n)}}return bad.join()})()`;
+const LEVELS = `(function(){var n,go,bad=[],g=function(){return n-->0?go():0};var kinds={forEach:function(){[1].forEach(g)},map:function(){[1].map(g)},reduce:function(){[1,2].reduce(g)},sort:function(){[2,1].sort(g)},replace:function(){'ab'.replace(/a/,g)},'Reflect.apply':function(){Reflect.apply(g,1,[])},getter:function(){return({get a(){return g()}}).a}};for(var k in kinds){go=kinds[k];n=500;try{go();if(n!==-1)bad.push(k+' stopped at '+n)}catch(e){bad.push(k+' '+e.name+' '+n)}}return bad.length?bad.join():'completed 500'})()`;
 
 export async function depth(bin, check, { stack = 6144 } = {}) {
   const kinds = (DEEP.match(/^run\('/gm) || []).length, want = `deep done||${kinds}`;
@@ -116,7 +116,12 @@ export async function depth(bin, check, { stack = 6144 } = {}) {
     check(`depth: ${name}`, alive && got.length > 0 && !bad.length, bad.join('; ') + (alive ? '' : ` the process ended ${JSON.stringify(end)}`) + (bad.length || !alive ? ' ' + log.slice(-300) : ''));
   };
   await Promise.all([
-    (async () => { const r = await finish(sized(8192, ['eval', '--html', '<p>', '--script', LEVELS])); let got = r.out.trim(); try { got = JSON.parse(got); } catch {} check('depth: 500 levels on the usual stack', got === '', `${got.slice(0, 400)} exit ${r.code} ${r.sig ?? ''} ${r.err.slice(-300)}`); })(),
+    (async () => {
+      const r = await finish(sized(8192, ['eval', '--html', '<p>', '--script', LEVELS]));
+      check('depth: 500 levels on the usual stack',
+        r.code === 0 && !r.sig && r.out.trim() === JSON.stringify('completed 500'),
+        `${r.out.slice(0, 400)} exit ${r.code} ${r.sig ?? ''} ${r.err.slice(-300)}`);
+    })(),
     (async () => { const r = await once('eval', `${base}/deep`, '--script', EXPRESSION); let got = r.out.trim(); try { got = JSON.parse(got); } catch {} check('depth: command line', got === want, `${got.slice(0, 400)} exit ${r.code} ${r.sig ?? ''} ${r.err.slice(-300)}`); })(),
     (async () => { const file = path.join(os.tmpdir(), `depth-${process.pid}.png`), r = await once('screenshot', `${base}/deep`, '-o', file); const size = fs.existsSync(file) ? fs.statSync(file).size : 0; fs.rmSync(file, { force: true }); check('depth: a picture', r.code === 0 && size > 0, `exit ${r.code} ${r.sig ?? ''} ${r.err.slice(-300)}`); })(),
     mode('serve', ['serve', '--host', '127.0.0.1', '--allow-private-networks'], async (at) => {
