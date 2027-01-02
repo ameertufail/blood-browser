@@ -32,6 +32,16 @@ pub fn Decls.parse(text: str) -> Decls {
     d.add_block(b)
     d
 }
+/// What the `style` attribute of `n` says, with the numbers that a script set there.
+pub fn inline_decls(d: dom.Document, n: base.NodeId) -> Decls {
+    let out = Decls {}
+    if d.attr(n, base.atom.STYLE) is .Some(text) { out = Decls.parse(text) }
+    let exact = Decls.parse(d.exact_style(n))
+    for one in exact.items {
+        if find(out, one.id, "") is .Some(i) && out.items[i].short == 0 { out.items[i].v = one.v.clone() }
+    }
+    out
+}
 pub fn Decls.from_block(b: Block) -> Decls {
     let d = Decls {}
     d.add_block(b)
@@ -76,15 +86,18 @@ priv fn find(d: Decls, id: u16, name: str) -> Option<u64> {
 /// These longhands take integers, not general CSS numbers. Serializing
 /// a large integer with a rounded exponent loses precision and the result
 /// is rejected as a non-integer when style.cssText is parsed again.
+priv fn takes_integer(p: u16) -> bool { p is prop.Z_INDEX | prop.ORDER | prop.COLUMN_COUNT | prop.ORPHANS | prop.WIDOWS | prop.WEBKIT_LINE_CLAMP }
 priv fn declaration_value(p: u16,v: Val) -> str {
-    if p is prop.Z_INDEX | prop.ORDER | prop.COLUMN_COUNT | prop.ORPHANS | prop.WIDOWS | prop.WEBKIT_LINE_CLAMP {
+    if takes_integer(p) {
         if v is .Num(x) { return std.text.show(signed_order(x)) }
     }
     val_text(v)
 }
 priv fn same_decl_value(p: u16, a: Val, b: Val) -> bool {
     if a is .Color(x) && b is .Color(y) { return x.r == y.r && x.g == y.g && x.b == y.b && x.a == y.a }
-    declaration_value(p, a) == declaration_value(p, b)
+    if declaration_value(p, a) != declaration_value(p, b) { return false }
+    // Different numbers can have the same six digits.
+    !val_rounds(a) && !val_rounds(b) || val_text(a, true) == val_text(b, true)
 }
 
 /// Add a declaration. While parsing a block a later one takes the place at the end, unless an
@@ -522,6 +535,14 @@ pub fn Decls.serialize(d: Decls) -> str {
         if used { continue }
         done[x.id / 64] |= 1u64 << (x.id % 64)
         put(mut out, PROP_NAMES[x.id], if x.short != 0 { "" } else { declaration_value(x.id,x.v) }, x.important)
+    }
+    out
+}
+/// The longhands whose numbers `serialize` rounds, with all their digits: `Document.set_exact_style`.
+pub fn Decls.exact(d: Decls) -> str {
+    let out = ""
+    for x in d.items {
+        if x.id != 0 && x.short == 0 && !takes_integer(x.id) && val_rounds(x.v) { put(mut out, PROP_NAMES[x.id], val_text(x.v, true), false) }
     }
     out
 }
