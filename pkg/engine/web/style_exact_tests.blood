@@ -1,0 +1,79 @@
+namespace web
+
+/// A page with room for elements that `add(style)` makes.
+priv fn exact_page(mut rt: js.Runtime) needs { jsjit.RunGenerated } {
+    lab(mut rt, "<!doctype html><style>body{margin:0;font-size:10px}.five{height:5px!important}</style><div id=box></div>")
+    let _ = run(mut rt, "var h=e=>e.getBoundingClientRect().height,add=s=>{const e=document.createElement('p');if(s)e.setAttribute('style',s);box.append(e);return e},a,b,c,t;0")
+}
+
+test "element.style: layout gets the numbers of a script, not the six digits of their text" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    exact_page(mut rt)
+    for log in [false, true] {
+        rt.host.doc.log_mutations = log
+        let _ = run(mut rt, "a=add();h(a)")
+        assert run(mut rt, "a.style.height='1234567px';h(a)") == "1234567"
+        // The same text as before, and another height.
+        assert run(mut rt, "a.style.height='1234568px';h(a)") == "1234568"
+        assert run(mut rt, "a.style.height='1234570px';h(a)") == "1234570"
+        assert run(mut rt, "a.style.height='1000001px';h(a)") == "1000001"
+        assert run(mut rt, "a=add('height:1234567px');h(a)") == "1234567"
+        assert run(mut rt, "a.style.color='red';h(a)+' '+a.getAttribute('style')+' '+a.style.height") == "1234567 height: 1.23457e+06px; color: red; 1.23457e+06px"
+        // Equal text, other numbers.
+        assert run(mut rt, "a=add();b=add();a.style.height='1234567px';b.style.height='1234568px';h(a)+' '+h(b)") == "1234567 1234568"
+        assert run(mut rt, "box.textContent=''") == ""
+    }
+    }
+}
+
+test "element.style: exact numbers in transforms, calculations, percentages and shorthands" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    exact_page(mut rt)
+    assert run(mut rt, "a=add();a.style.transform='translateY(1234567px)';a.getBoundingClientRect().top-a.offsetTop") == "1234567"
+    assert run(mut rt, "a=add();a.style.height='calc(1234567px + 1em)';h(a)") == "1234577"
+    assert run(mut rt, "a=add();a.style.width='3000000px';b=document.createElement('p');a.append(b);b.style.width=100/3+'%';b.getBoundingClientRect().width") == "1000000"
+    // Top and bottom have the same text.
+    assert run(mut rt, "a=add();a.style.padding='1234567px 0 1234568px';h(a)") == "2469135"
+    assert run(mut rt, "a=add();a.className='five';a.style.height='1234567px';h(a)") == "5"
+    assert run(mut rt, "a.style.setProperty('height','1234567px','important');h(a)") == "1234567"
+    assert run(mut rt, "a=add();a.style.cssText='height:1234567px;block-size:7px';h(a)") == "7"
+    assert run(mut rt, "a.style.cssText='block-size:7px;height:1234567px';h(a)") == "1234567"
+    // In a shadow tree, where attribute writes go another way.
+    assert run(mut rt, "a=add();b=a.attachShadow({mode:'open'});b.innerHTML='<p></p>';b=b.firstChild;b.style.height='1234567px';c=h(b);b.style.height='1234568px';c+' '+h(b)") == "1234567 1234568"
+    }
+}
+
+test "element.style: exact numbers last until the attribute gets another text, and go with a clone" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    exact_page(mut rt)
+    // Chrome leaves the declarations alone when the text is the one that is there.
+    assert run(mut rt, "a=add();a.style.height='1234567px';t=a.getAttribute('style');a.setAttribute('style',t);h(a)") == "1234567"
+    assert run(mut rt, "a.style.color='red';h(a)") == "1234567"
+    assert run(mut rt, "b=a.cloneNode(true);box.append(b);h(b)") == "1234567"
+    assert run(mut rt, "b.style.color='blue';h(b)") == "1234567"
+    assert run(mut rt, "b.style.height='1234568px';h(a)+' '+h(b)") == "1234567 1234568"
+    assert run(mut rt, "a.setAttribute('style','height:3px');a.setAttribute('style',t);h(a)") == "1234570"
+    assert run(mut rt, "a.style.color='red';h(a)") == "1234570"
+    assert run(mut rt, "b.style.cssText=t;h(b)") == "1234570"
+    assert run(mut rt, "a=add();a.style.height='1234567px';a.removeAttribute('style');a.setAttribute('style',t);h(a)") == "1234570"
+    }
+}
+
+test "element.style: exact numbers stay in effect when a policy rejects another text" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true })
+    defer p.close()
+    let _ = p.set_content("<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"style-src 'self'\"><body><p></p></body>", "https://a.test/exact")
+    assert p.evaluate("var a=document.querySelector('p'),h=e=>e.getBoundingClientRect().height; a.style.cssText='padding:1234567px 0 1234568px;height:0'; h(a)")? == "2469135"
+    assert p.evaluate("a.setAttribute('style','height:3px'); h(a)")? == "2469135"
+    assert p.evaluate("var b=a.cloneNode(true); document.body.append(b); h(b)")? == "2469135"
+    assert p.evaluate("a.style.color='red'; h(a)")? == "2469135"
+    assert p.evaluate("a.style.paddingTop")? == "\"1.23457e+06px\""
+    }
+}

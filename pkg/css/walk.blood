@@ -314,6 +314,14 @@ priv fn place_of(st:Styles, d:dom.Document, n:base.NodeId) -> u64 {
     }
     0
 }
+/// Equal `style` attributes can stand for different numbers.
+priv fn with_exact(place:u64, d:dom.Document, n:base.NodeId) -> u64 {
+    let exact = d.exact_style(n)
+    if exact.is_empty() { return place }
+    let p = Print { a:place }
+    press_text(mut p,exact)
+    p.a | 4
+}
 @overflow(wrap)
 priv fn print_of(e:Engine, el:dom.Node, parent:u32, hits:[Hit], root_size:f64, all_attrs:bool, exact:bool, place:u64, sized:u64) -> Print {
     let p = Print { a:e.generation + 1,all_attrs,exact }
@@ -637,7 +645,7 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
             let steady = share
             if moving { share = false }
             let kept_print = st.prints[n.ix]
-            let place = place_of(st,doc,n)
+            let place = with_exact(place_of(st,doc,n),doc,n)
             let sized:u64 = 0
             if e.sizes.len() != 0 && e.sizes.get_view(n.ix) is .Some(size) {
                 let p = Print {}
