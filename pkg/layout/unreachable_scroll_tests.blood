@@ -1,0 +1,141 @@
+namespace layout
+
+priv const PORT: str = "position:relative;overflow:hidden;width:200px;height:100px"
+priv const TALL: str = "position:absolute;left:0;top:0;width:200px;height:3000px"
+
+/// A document of nested boxes with these inline styles, outermost first.
+priv fn nest(styles: [str]) -> (dom.Document, Vec<base.NodeId>) {
+    let d = dom.Document.new()
+    let at = d.create_element("main")
+    d.append(d.root,at)
+    let nodes: Vec<base.NodeId> = []
+    for css_text in styles {
+        let n = d.create_element("div")
+        d.set_attr(n,base.atom.STYLE,css_text)
+        d.append(at,n)
+        nodes.push(n)
+        at = n
+    }
+    (d,nodes)
+}
+
+priv fn solve_nest(styles: [str]) -> (Tree, u32) {
+    let (d,nodes) = nest(styles)
+    let e = css.Engine.new(css.Media {})
+    let db = fonts.FontDb.new()
+    let s = e.style_all(mut d)
+    let t = run(d,s,mut db,Map.new(),Options { viewport:base.Size { w:1280.0,h:720.0 } })
+    let b = t.of_node[nodes[0].ix]
+    (t,b)
+}
+
+/// How far a 200 by 100 scroll container scrolls with `more` in its style and this inside it.
+priv fn port_reach(more: str, child: str, inner: str) -> base.Size {
+    let port = "$PORT;$more"
+    let (t,b) = if inner == "" { solve_nest([port,child.clone()]) } else { solve_nest([port,child.clone(),inner.clone()]) }
+    base.Size { w:t.boxes[b].scroll_w,h:t.boxes[b].scroll_h }
+}
+
+priv fn page_reach(child: str) -> base.Size {
+    let (t,_) = solve_nest([child.clone()])
+    t.page
+}
+
+// The sizes in these tests are those of Edge.
+test "a box wholly before the scroll origin doesn't make the page longer or wider" {
+    let none = base.Size { w:1280.0,h:720.0 }
+    assert page_reach("position:absolute;left:-9999px;top:0;width:200px;height:3000px") == none
+    assert page_reach("position:absolute;left:0;top:-9999px;width:3000px;height:200px") == none
+    assert page_reach("position:absolute;left:0;top:0;width:200px;height:3000px;transform:translateX(-100%)") == none
+    assert page_reach("position:absolute;left:-100px;top:0;width:200px;height:3000px").h == 3000.0
+    // A box in the flow takes up its place wherever it is.
+    assert page_reach("margin-left:-9999px;width:200px;height:3000px").h == 3000.0
+}
+
+test "a scroll container ignores what lies wholly before its padding edge" {
+    let none = base.Size { w:200.0,h:100.0 }
+    let tall = base.Size { w:200.0,h:3000.0 }
+    assert port_reach("","position:absolute;left:-200px;top:0;width:200px;height:3000px","") == none
+    assert port_reach("","position:absolute;left:-199px;top:0;width:200px;height:3000px","") == tall
+    assert port_reach("","position:absolute;left:0;top:-200px;width:3000px;height:200px","") == none
+    assert port_reach("","position:absolute;left:0;top:-199px;width:3000px;height:200px","") == base.Size { w:3000.0,h:100.0 }
+    assert port_reach("border:10px solid","position:absolute;left:-200px;top:0;width:200px;height:3000px","") == none
+    // The padding can be scrolled to.
+    assert port_reach("padding-left:50px","position:absolute;left:-180px;top:0;width:200px;height:3000px","") == base.Size { w:250.0,h:3000.0 }
+    // Rounding in a transform leaves nothing to scroll to.
+    assert port_reach("","position:absolute;left:10.7px;top:0;width:100.1px;height:3000px;transform:translateX(-110.8px)","") == none
+    // Both axes count for what is beyond the end.
+    assert port_reach("","position:absolute;left:500px;top:0;width:200px;height:3000px","") == base.Size { w:700.0,h:3000.0 }
+}
+
+test "the unreachable side follows the direction that the content runs in" {
+    let none = base.Size { w:200.0,h:100.0 }
+    assert port_reach("direction:rtl","position:absolute;right:-200px;top:0;width:200px;height:3000px","") == none
+    assert port_reach("direction:rtl","position:absolute;right:-199px;top:0;width:200px;height:3000px","") == base.Size { w:200.0,h:3000.0 }
+    assert port_reach("direction:rtl","position:absolute;right:500px;top:0;width:200px;height:3000px","") == base.Size { w:700.0,h:3000.0 }
+    assert port_reach("writing-mode:vertical-rl","position:absolute;left:250px;top:0;width:200px;height:3000px","") == none
+    assert port_reach("writing-mode:sideways-lr","position:absolute;left:0;top:150px;width:3000px;height:200px","") == none
+}
+
+test "what overflows a box counts with that box, and an in-flow box keeps its place" {
+    let none = base.Size { w:200.0,h:100.0 }
+    let tall = base.Size { w:200.0,h:3000.0 }
+    let low = base.Size { w:200.0,h:120.0 }
+    // The box around it can be scrolled to, so all that it spans counts.
+    assert port_reach("","position:relative;height:20px","position:absolute;left:-9999px;top:0;width:200px;height:3000px") == tall
+    assert port_reach("","position:absolute;left:-500px;top:0;width:10px;height:10px","position:absolute;left:400px;top:0;width:200px;height:3000px") == tall
+    assert port_reach("","position:absolute;left:-500px;top:0;width:10px;height:10px",TALL) == none
+    assert port_reach("","position:relative;margin-left:-9999px;width:200px;height:20px",TALL) == none
+    // Only the normal place of these counts, not what they hold.
+    assert port_reach("","position:relative;left:-9999px;width:200px;height:120px",TALL) == low
+    assert port_reach("","width:200px;height:120px;transform:translateX(-300px)",TALL) == low
+    assert port_reach("","float:left;position:relative;margin-left:-9999px;width:200px;height:120px",TALL) == low
+    assert port_reach("","float:left;position:relative;left:-9999px;width:200px;height:3000px","") == tall
+    assert port_reach("display:flex","flex:none;position:relative;margin-left:-9999px;width:200px;height:120px",TALL) == low
+}
+
+test "a box that runs its content to the left or up still reaches what is beyond its end" {
+    let tall = base.Size { w:200.0,h:3000.0 }
+    let wide = "position:absolute;left:0;top:0;width:3000px;height:50px"
+    for way in ["direction:rtl","writing-mode:vertical-rl","display:flex;flex-direction:row-reverse"] {
+        assert port_reach("","position:absolute;left:0;top:0;width:0;height:0;$way",TALL) == tall
+        assert port_reach("","position:absolute;left:0;top:0;width:0;height:0;$way",wide) == base.Size { w:3000.0,h:100.0 }
+        assert port_reach("","position:absolute;left:-500px;top:0;width:10px;height:10px;$way","position:absolute;left:400px;top:0;width:200px;height:3000px") == tall
+        assert port_reach("","position:absolute;left:-500px;top:0;width:10px;height:10px;$way",TALL) == base.Size { w:200.0,h:100.0 }
+    }
+    let up = "display:flex;flex-direction:column-reverse"
+    assert port_reach("","position:absolute;left:0;top:-50px;width:10px;height:10px;$up",TALL) == base.Size { w:200.0,h:2950.0 }
+}
+
+/// Change the style of the second box step by step, and check how far the first one scrolls after each.
+priv fn check_reach_edits(styles: [str], first: str, edits: [(str, base.Size)]) {
+    let (d,nodes) = nest(styles)
+    let e = css.Engine.new(css.Media {})
+    let db = fonts.FontDb.new()
+    let o = Options { viewport:base.Size { w:1280.0,h:720.0 },retain:true }
+    let s = e.style_all(mut d)
+    let t = run(d,s,mut db,Map.new(),o)
+    let b = t.of_node[nodes[0].ix]
+    for (edit,size) in edits {
+        let was = s.of_node.clone()
+        let pseudos = s.pseudos.clone()
+        d.set_attr(nodes[1],base.atom.STYLE,"$first;$edit")
+        e.restyle(mut d,mut s)
+        if !t.try_styles(d,s,was,pseudos) && !t.try_update(d,s) && !t.try_reflow(d,s,mut db,Map.new(),o) {
+            t.relayout(d,s,mut db,Map.new(),o)
+        }
+        assert base.Size { w:t.boxes[b].scroll_w,h:t.boxes[b].scroll_h } == size
+        assert t.matches_layout(run(d,s,mut db,Map.new(),o))
+    }
+}
+
+test "a box that moves over the scroll origin updates the kept scroll extent" {
+    let none = base.Size { w:200.0,h:100.0 }
+    let tall = base.Size { w:200.0,h:3000.0 }
+    check_reach_edits([PORT,TALL],TALL,[("left:-300px",none),("left:-100px",tall),("transform:translateX(-100%)",none),
+        ("transform:translateX(-50%)",tall),("left:-300px;transform:translateX(200px)",tall),("top:-3000px",none)])
+    let turned = "position:absolute;left:0;top:0;width:0;height:0;direction:rtl"
+    check_reach_edits([PORT,turned.clone(),"position:absolute;left:0;top:0;width:3000px;height:50px"],turned,[
+        ("transform:translateX(-100px)",base.Size { w:2900.0,h:100.0 }),("transform:translateX(50px)",base.Size { w:3050.0,h:100.0 })
+        ("transform:translateX(-3000px)",none),("transform:translateX(-2000px)",base.Size { w:1000.0,h:100.0 })])
+}

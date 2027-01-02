@@ -252,8 +252,8 @@ priv struct Note {
     end: f32 = 0.0
     end_pos: f32 = 0.0
     end_neg: f32 = 0.0
-    /// How far the contents reach before the padding edge, to the left and the top.
-    before: base.Point = base.Point { x: 0.0, y: 0.0 }
+    /// How far the contents reach from the left and top padding edge: `l` and `t` before it, `r` and `b` after it.
+    before: base.Edges = base.Edges { t: 0.0, r: 0.0, b: 0.0, l: 0.0 }
     /// Where the box was when its extent was last measured, and in what.
     seen: base.Rect = base.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     seen_in: u32 = NONE
@@ -328,7 +328,7 @@ pub struct Ctx {
     /// By box, or empty.
     priv notes:Vec<Note> = []
     /// See Note.before.
-    priv before:Vec<base.Point> = []
+    priv before:Vec<base.Edges> = []
     pub measures:Vec<Cached> = []
     pub history:Vec<Remembered> = []
     /// Boxes laid out so far, again counted again. See `Ctx.spent`.
