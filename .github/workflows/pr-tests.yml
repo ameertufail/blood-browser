@@ -110,6 +110,8 @@ jobs:
           export BLOOD_SYSROOT
           BLOOD_CC="$GITHUB_WORKSPACE/packaging/glibc/clang"
           export BLOOD_CC
+          # And ThinLTO, as the release has it (programs.yml): the tests below run what people get.
+          export BLOOD_LTO=thin
           ./install.sh build
           test -x "$HOME/.local/bin/blood-browser"
           "$HOME/.local/bin/blood-browser" version
@@ -213,10 +215,12 @@ jobs:
           case "$LANE" in
             check)
               blood check
+              python3 tools/type_graph_room.py --minimum-only
               echo "check=$MATRIX_JOBS" >> "$GITHUB_OUTPUT"
               ;;
             inventory)
               python3 -B packaging/ci/test/blood_test_shard_test.py
+              python3 -B tools/thread_generated_test.py
               unit --inventory
               ;;
             heavy-*|light-*) unit --shard "$LANE" ;;

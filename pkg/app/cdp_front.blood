@@ -142,6 +142,7 @@ priv struct CdpPageConfig {
     history_cache: bool = false
     host_rules: str = ""
     block_requests: Vec<net.RequestBlock> = []
+    strict_interception: bool = false
     /// Frames of another site than the one around them are targets of their own.
     frame_targets: bool = false
     /// Sandboxed frames too: `IsolateSandboxedIframes`.
@@ -584,7 +585,7 @@ priv fn assign_page(mut f: Front, t: u64, may_wait: bool) needs { std.sys.Host, 
         f.targets[t].fd = pair.1
         return
     }
-    if may_wait && f.queue.len() < f.spares.len() {
+    if may_wait && f.queue.len() < waitable(f) {
         f.targets[t].waiting = true
         f.queue.push(AwaitPage { t, until: std.perf.now_ns() + 8_000_000 })
         return

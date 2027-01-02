@@ -40,6 +40,7 @@ test "the dialog arguments are checked" {
 }
 
 test "a reply carries the dialogs of its call beside the next offset" {
+    provide { jsjit.RunGenerated.Off } {
     let c = Cdp {
         id:"target",config:CdpPageConfig {},objects:Map.new(),functions:Map.new()
         net:NetLog {reqs:Map.new()},streams:Map.new(),cover:Coverage {used:Set.new()}
@@ -71,4 +72,5 @@ test "a reply carries the dialogs of its call beside the next offset" {
     }
     let masked = tool_output(ToolBrowser { context:"test",masks:["secret"] },ToolResult { text:"a",next_offset:6,dialogs:"\nalert \"secret\": closed" })
     assert masked.next_offset == 6 && masked.dialogs == "\nalert \"[redacted]\": closed"
+    }
 }
