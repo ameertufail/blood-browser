@@ -14,7 +14,13 @@ pub struct Phone {
     /// The scale at which all of the page's width shows, and the one it shows at now.
     pub min: f32 = 1.0
     pub scale: f32 = 1.0
+    /// `user-scalable=no`: nobody zooms it.
+    pub fixed: bool = false
 }
+
+/// How far Chrome zooms a page that isn't on a phone.
+priv const DESK_LOWEST: f32 = 1.0
+priv const DESK_MOST: f32 = 4.0
 
 priv const PHONE_WIDTH: f32 = 980.0
 
@@ -72,7 +78,7 @@ priv fn phone_ask(content: str, device: base.Size) -> PhoneAsk {
 
 /// The size to lay out for, and the scales.
 priv fn phone_of(ask: PhoneAsk, device: base.Size) -> (base.Size, Phone) {
-    let p = Phone { device }
+    let p = Phone { device, fixed: ask.fixed }
     if ask.lowest is .Some(x) { p.lowest = x }
     if ask.most is .Some(x) { p.most = std.f32.max(x, p.lowest) }
     p.given = ask.initial
@@ -127,8 +133,19 @@ pub fn Host.inner_size(h: Host) -> base.Size {
     base.Size { w: p.device.w / p.min, h: p.device.h / p.min }
 }
 
+/// The viewport at scale 1: a phone's screen, or the page's own size.
+pub fn Host.device_size(h: Host) -> base.Size {
+    let .Some(p) = h.view.phone else { return h.view.size }
+    p.device
+}
+
 /// What shows now, and at which scale.
 pub fn Host.shown_size(h: Host) -> (base.Size, f32) {
-    let .Some(p) = h.view.phone else { return (h.view.size, 1.0) }
-    (base.Size { w: p.device.w / p.scale, h: p.device.h / p.scale }, p.scale)
+    let size = h.device_size()
+    let scale: f32 = 1.0
+    if h.view.phone is .Some(p) {
+        scale = p.scale
+        if !p.fixed && h.view.page_scale > 0.0 { scale = std.f32.max(std.f32.min(h.view.page_scale, p.most), p.min) }
+    } else if h.view.page_scale > 0.0 { scale = std.f32.clamp(h.view.page_scale, DESK_LOWEST, DESK_MOST) }
+    (base.Size { w: size.w / scale, h: size.h / scale }, scale)
 }

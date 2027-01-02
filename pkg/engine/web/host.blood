@@ -160,6 +160,10 @@ pub struct View {
     /// The viewport of a phone: geom_phone.blood.
     pub phone: Option<Phone> = .None
     pub phone_dirty: bool = true
+    /// The pinch zoom a client asked for, within what the page allows. 0: none, so the scale the page starts at.
+    pub page_scale: f32 = 0.0
+    /// `window.visualViewport`, once a script asked for it.
+    priv visual: Handle = NO_HANDLE
     pub scripts: Scripts = Scripts {}
     /// The debugger of this document's target needs script source records.
     pub debug_evals: bool = false
