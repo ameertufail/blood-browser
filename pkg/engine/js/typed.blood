@@ -551,6 +551,19 @@ pub fn Runtime.has_float32_samples(rt: Runtime, v: Value) -> bool {
     rt.class_of(v) == CLASS_TYPED_ARRAY && rt.hidden(v, 3).ix() == FLOAT32_KIND && view_span(rt, v).is_some()
 }
 
+/// Mix computed samples into a Float32Array from `start` on, as far as it goes.
+pub fn Runtime.mix_float32(mut rt: Runtime, dst: Value, start: u32, samples: [f32], gain: f32) needs { jsjit.RunGenerated } fails { Throw } {
+    rt.poll()?
+    if rt.class_of(dst) != CLASS_TYPED_ARRAY || rt.hidden(dst, 3).ix() != FLOAT32_KIND { fail rt.type_error("Expected a Float32Array") }
+    let .Some(d) = view_span(rt, dst) else { fail rt.type_error("Detached output") }
+    let to = start.to_u64() * 4
+    if to >= d.bytes { return }
+    for i in 0..std.num.min(samples.len(), (d.bytes - to) / 4) {
+        let old = std.f32.from_bits(read_bits(rt, d, to + 4*i, 4, true).to_u32())
+        write_bits(mut rt, d, to + 4*i, 4, true, (old + samples[i] * gain).to_bits().to_u64())
+    }
+}
+
 /// Copy or mix a bounded span without allocating property names or invoking
 /// user code. Resolve the views here so offsets and detached buffers are checked.
 pub fn Runtime.float32_samples(mut rt: Runtime, dst: Value, start: u32, src: Value, offset: u32, count: u32, mix: bool, gain: f32) needs { jsjit.RunGenerated } fails { Throw } {

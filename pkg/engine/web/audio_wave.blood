@@ -1,0 +1,146 @@
+/// The periodic waves of an OscillatorNode: band-limited tables, read as Chrome reads them.
+namespace web
+
+/// Tables per octave: each holds fewer partials than the one before, so that a high note has none above half the sample rate.
+const WAVE_BANDS: u32 = 3
+
+pub struct WaveTable { shape: OscillatorType, range: u32, scale: f64, samples: Vec<f32> }
+
+/// The tables one rendering has needed so far.
+pub struct WaveBank { rate: f32, size: u64, ranges: u32, tables: Vec<WaveTable> }
+
+pub fn WaveBank.new(rate: f32) -> WaveBank {
+    let size: u64 = if rate <= 24000.0 { 2048 } else if rate <= 88200.0 { 4096 } else { 16384 }
+    let octaves: u32 = if rate <= 24000.0 { 11 } else if rate <= 88200.0 { 12 } else { 14 }
+    WaveBank { rate, size, ranges: octaves * WAVE_BANDS, tables: [] }
+}
+
+/// How strong the `n`th sine partial of a wave is. All of them rise through zero at the start of the period.
+priv fn wave_partial(shape: OscillatorType, n: u64) -> f64 {
+    let p = 2.0 / (n.to_f64() * std.f64.PI)
+    let odd = n % 2 == 1
+    match shape {
+        .Sine => if n == 1 { 1.0 } else { 0.0 }
+        .Square => if odd { 2.0 * p } else { 0.0 }
+        .Sawtooth => if odd { p } else { -p }
+        .Triangle => if !odd { 0.0 } else if n / 2 % 2 == 1 { -2.0 * p * p } else { 2.0 * p * p }
+        .Custom => 0.0
+    }
+}
+
+/// One period of the sum of `re[n] * sin(n * t)`, by an inverse FFT in place. The length is a power of two.
+priv fn sine_series(mut re: [f64]) -> Vec<f64> {
+    let n = re.len()
+    let im: Vec<f64> = Vec.filled(n, 0.0)
+    let j: u64 = 0
+    for i in 1..n {
+        let bit = n / 2
+        while j & bit != 0 { j -= bit; bit = bit / 2 }
+        j += bit
+        if i < j {
+            let held = re[i]
+            re[i] = re[j]
+            re[j] = held
+        }
+    }
+    let half: u64 = 1
+    while half < n {
+        for k in 0..half {
+            let angle = std.f64.PI * k.to_f64() / half.to_f64()
+            let c = std.f64.cos(angle)
+            let s = std.f64.sin(angle)
+            let a = k
+            while a < n {
+                let b = a + half
+                let x = re[b] * c - im[b] * s
+                let y = re[b] * s + im[b] * c
+                re[b] = re[a] - x
+                im[b] = im[a] - y
+                re[a] = re[a] + x
+                im[a] = im[a] + y
+                a += 2 * half
+            }
+        }
+        half = half * 2
+    }
+    move im
+}
+
+/// Where the table of `shape` for `range` is, made on first use. All ranges share the scale that brings the fullest one to a peak of 1.
+priv fn WaveBank.find(mut b: WaveBank, shape: OscillatorType, range: u32) -> u64 {
+    for i in 0..b.tables.len() {
+        if b.tables[i].shape == shape && b.tables[i].range == range { return i }
+    }
+    let scale: f64 = 0.0
+    if range > 0 {
+        let full = b.find(shape, 0)
+        scale = b.tables[full].scale
+    }
+    let keep = (std.f64.pow(2.0, -(range.to_f64() / WAVE_BANDS.to_f64())) * (b.size / 2).to_f64()).to_u64()
+    let partials: Vec<f64> = Vec.filled(b.size, 0.0)
+    for n in 1..std.num.min(b.size / 2, keep + 1) { partials[n] = wave_partial(shape, n) }
+    let wave = sine_series(mut partials)
+    if range == 0 {
+        let peak: f64 = 0.0
+        for v in wave { peak = std.num.max(peak, std.f64.abs(v)) }
+        scale = if peak > 0.0 { 1.0 / peak } else { 1.0 }
+    }
+    let samples: Vec<f32> = Vec.with_capacity(b.size)
+    for v in wave { samples.push((v * scale).to_f32()) }
+    b.tables.push(WaveTable { shape, range, scale, samples: move samples })
+    b.tables.len() - 1
+}
+
+/// The table's value `x` of the way from sample `at` to the next: a straight line, or a polynomial through
+/// `reach` samples to each side for notes so low that many output samples fall between two of the table's.
+priv fn wave_at(t: [f32], at: u64, x: f64, reach: u64) -> f64 {
+    let mask = t.len() - 1
+    if reach == 0 { return t[at & mask].to_f64() * (1.0 - x) + t[(at + 1) & mask].to_f64() * x }
+    let sum: f64 = 0.0
+    for j in 0..2 * reach + 1 {
+        let weight: f64 = 1.0
+        for k in 0..2 * reach + 1 {
+            if k != j { weight *= (x + reach.to_f64() - k.to_f64()) / (j.to_f64() - k.to_f64()) }
+        }
+        sum += weight * t[(at + t.len() + j - reach) & mask].to_f64()
+    }
+    sum
+}
+
+/// A note being played: which two tables it mixes, and where in them it is.
+pub struct Tone { fuller: u64, sparser: u64, blend: f64, step: f64, at: f64 }
+
+/// `late` is how much of a sample passed between the note's start and its first sample.
+pub fn WaveBank.tone(mut b: WaveBank, shape: OscillatorType, frequency: f32, detune: f32, late: f64) -> Tone {
+    let top = b.rate / 2.0
+    let bent = (frequency.to_f64() * std.f64.pow(2.0, detune.to_f64() / 1200.0)).to_f32()
+    let f: f32 = if bent > top { top } else if bent < -top { -top } else { bent }
+    let lowest = b.rate.to_f64() / b.size.to_f64()
+    let ratio = if f == 0.0 { 0.5 } else { std.f64.abs(f.to_f64()) / lowest }
+    let pitch = 1.0 + std.f64.ln(ratio) / std.f64.ln(2.0) * WAVE_BANDS.to_f64()
+    pitch = std.num.clamp(pitch, 0.0, (b.ranges - 1).to_f64())
+    let range = pitch.to_u32()
+    let fuller = b.find(shape, range)
+    let sparser = b.find(shape, std.num.min(range + 1, b.ranges - 1))
+    // Rounded to f32 as in Chrome, or long notes would drift apart.
+    let step = (f * (b.size.to_f32() / b.rate)).to_f64()
+    Tone { fuller, sparser, blend: pitch - range.to_f64(), step, at: late * step }
+}
+
+/// The note's next `count` samples.
+pub fn WaveBank.play(b: WaveBank, mut t: Tone, count: u32) -> Vec<f32> {
+    let size = b.size.to_f64()
+    let pace = std.f64.abs(t.step)
+    let reach: u64 = if pace >= 0.3 { 0 } else if pace >= 0.16 { 1 } else { 2 }
+    let out: Vec<f32> = Vec.with_capacity(count.to_u64())
+    for _ in 0..count {
+        t.at -= std.f64.floor(t.at / size) * size
+        let at = t.at.to_u64()
+        let x = t.at - at.to_f64()
+        let fuller = wave_at(b.tables[t.fuller].samples, at, x, reach)
+        let sparser = wave_at(b.tables[t.sparser].samples, at, x, reach)
+        out.push((fuller * (1.0 - t.blend) + sparser * t.blend).to_f32())
+        t.at += t.step
+    }
+    move out
+}
