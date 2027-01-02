@@ -167,14 +167,30 @@ priv fn form_named(mut rt: js.Runtime, form: base.NodeId, name: str, missing: js
         }
         return wrap_node(mut rt, nodes[0])
     }
-    if rt.host.html_api.radio_lists.get_view(key) is .Some(r) { return rt.rooted(r.to_owned()) }
+    let images = kind == .NamedImages
+    let known = if images { rt.host.html_api.image_lists.lookup(key) } else { rt.host.html_api.radio_lists.lookup(key) }
+    if known is .Some(r) { return rt.rooted(r) }
     let h = html_nodes(mut rt, form, kind, name)
     let list = wrap_node_list(mut rt, h)
-    if rt.host.html_api.radio_lists.len() < 16384 && name.len() <= 4096 {
+    let count = if images { rt.host.html_api.image_lists.len() } else { rt.host.html_api.radio_lists.len() }
+    if count < 16384 && name.len() <= 4096 {
         let r = rt.root(list)
-        rt.host.html_api.radio_lists.insert(move key, r)
+        if images { rt.host.html_api.image_lists.insert(move key, r) } else { rt.host.html_api.radio_lists.insert(move key, r) }
     }
     list
+}
+/// After a change that can give controls another form: a form forgets the past names of those it lost,
+/// even when they come back before anyone asks. With `outside`, only a `form` attribute can have led elsewhere.
+priv fn check_past_names(mut h: Host, outside: bool) {
+    let lost: Vec<(u64, str)> = []
+    for key in h.html_api.past_names.keys_view() {
+        if (key.0 >> 32).to_u32() != h.at { continue }
+        let .Some(old) = h.html_api.past_names.get_view(key) else { continue }
+        let item = old.to_owned()
+        if item.ix >= h.doc.nodes.len() || (outside && !h.doc.has_attr(item, base.atom.FORM)) { continue }
+        if form_owner(h.doc, item).ix != key.0.to_u32() { lost.push((key.0, key.1.clone())) }
+    }
+    for key in lost { let _ = h.html_api.past_names.remove(key) }
 }
 pub fn HTMLFormElement_named_get(mut rt: js.Runtime, this: base.NodeId, name: str) -> js.Value needs { jsjit.RunGenerated } {
     form_named(mut rt, this, name, js.EMPTY)

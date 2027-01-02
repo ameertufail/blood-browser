@@ -384,11 +384,28 @@ pub fn Document.note_state(mut d: Document, n: base.NodeId, looks: bool = false)
 }
 pub fn Document.log_restyle(mut d: Document) { d.changes.clear() }
 
+/// The child of `top` that holds `n`, or none when `n` is not below `top`.
+priv fn child_holding(d: Document, top: base.NodeId, n: base.NodeId) -> base.NodeId {
+    let at = n
+    while at.is_some() && d.nodes[at.ix].parent != top { at = d.nodes[at.ix].parent }
+    at
+}
+/// Like `cut_form_links` for every child of `top`, in one pass however many children there are.
+priv fn split_form_links(mut d: Document, top: base.NodeId) {
+    let lost: Vec<u32> = []
+    for key in d.parser_forms.keys_view() {
+        let .Some(form) = d.parser_forms.lookup(key) else { continue }
+        if child_holding(d, top, base.NodeId { ix: key }) != child_holding(d, top, form) { lost.push(key) }
+    }
+    for key in lost { let _ = d.parser_forms.remove(key) }
+}
+
 /// Take all children of `n` out at once and give them in order. One change is recorded.
 pub fn Document.take_children(mut d: Document, n: base.NodeId) -> Vec<base.NodeId> {
     let out: Vec<base.NodeId> = []
     let at = d.nodes[n.ix].first
     if at.is_none() { return out }
+    if !d.parser_forms.is_empty() { split_form_links(mut d, n) }
     while at.is_some() {
         let next = d.nodes[at.ix].next
         d.nodes[at.ix].parent = base.NO_NODE
