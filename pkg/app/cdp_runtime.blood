@@ -329,7 +329,7 @@ priv fn runtime_events(mut c: Cdp, mut p: web.Page) needs { jsjit.RunGenerated }
             }
             .Binding { doc, world, name, payload } => {
                 let ctx = world_by_key(mut c, c.frame_of_doc(doc), world)
-                c.emit_in(c.frame_of_doc(doc), .Runtime, "Runtime.bindingCalled", "{\"name\":${q(name)},\"payload\":${q(payload)},\"executionContextId\":$ctx}")
+                c.emit_binding(c.frame_of_doc(doc), name, "{\"name\":${q(name)},\"payload\":${q(payload)},\"executionContextId\":$ctx}")
             }
         }
     }
@@ -422,6 +422,7 @@ priv fn runtime_command(mut c: Cdp, mut p: web.Page, session: u32, id: i64, meth
             if j_has(v, "executionContextName") { world = .Some(j_str(v, "executionContextName")) }
             let only = 0u32
             if j_has(v, "executionContextId") { only = world_param(c, v, "executionContextId")? }
+            for i in 0..c.sess.len() { if c.sess[i].ix == session && !c.sess[i].bindings.any({ b => b == name }) { c.sess[i].bindings.push(name.clone()) } }
             if only == 0 && !c.bindings.any({ b => b.name == name && (b.world.is_none() || b.world == world) }) {
                 c.bindings.push(BindingRec { name: name.clone(), world: world.clone() })
                 // It may be there from before the window's script went on.
@@ -441,8 +442,12 @@ priv fn runtime_command(mut c: Cdp, mut p: web.Page, session: u32, id: i64, meth
         }
         "Runtime.removeBinding" => {
             let name = j_str(v, "name")
-            c.bindings.retain { b => b.name != name }
-            p.host.tools.bindings.retain { b => b.name != name || b.window != c.window }
+            for i in 0..c.sess.len() { if c.sess[i].ix == session { c.sess[i].bindings.retain { b => b != name } } }
+            // New documents still get it for another session that added it.
+            if !c.sess.any({ s => s.bindings.any({ b => b == name }) }) {
+                c.bindings.retain { b => b.name != name }
+                p.host.tools.bindings.retain { b => b.name != name || b.window != c.window }
+            }
         }
         "Runtime.compileScript" => return .Some("{}")
         "Runtime.globalLexicalScopeNames" => return .Some("{\"names\":[]}")
