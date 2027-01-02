@@ -388,6 +388,22 @@ priv fn possible_names(d:dom.Document, sel:Selector) -> bool {
     true
 }
 
+/// Those of `refs` that some element of this document may match.
+priv fn possible_refs(e:Engine, d:dom.Document, refs:[Ref]) -> Vec<Ref> {
+    let keep:Vec<Ref> = []
+    for ref in refs {
+        let key = ref.hit.r
+        if ref.direct || ref.projected || possible_names(d,rule_at(e,key).selectors.items[key.sel]) { keep.push(ref) }
+    }
+    keep
+}
+/// Put the possible ones of a long list in `kept`, once and while there is `room`.
+priv fn keep_possible(mut kept:Map<u64,Vec<Ref>>, mut room:u64, e:Engine, d:dom.Document, key:u64, refs:[Ref]) {
+    if refs.len() < 12 || refs.len() > room || kept.contains(key) { return }
+    room -= refs.len()
+    kept.insert(key,possible_refs(e,d,refs))
+}
+
 priv fn selector_bucket(index: Map<str, Vec<Ref>>, name: str, fold: bool) -> Option<view Vec<Ref>> {
     if fold && has_upper(name) { return index.get_view(to_lower(name)) }
     index.get_view(name)
@@ -506,15 +522,10 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
     let large = all && (top == doc.root || doc.at(top).parent == doc.root) && doc.nodes.len() >= 256
     let remaining:u64 = if !e.quirks && large { 2048 } else { 0 }
     let reduce = !e.quirks && large && e.index.other.len() >= 32 && e.index.other.len() <= 16384
-    let filtered:Vec<Ref> = []
-    if reduce {
-        for ref in e.index.other {
-            let key = ref.hit.r
-            if ref.direct || ref.projected || possible_names(doc,rule_at(e,key).selectors.items[key.sel]) {
-                filtered.push(ref)
-            }
-        }
-    }
+    let filtered:Vec<Ref> = if reduce { possible_refs(e,doc,e.index.other.view_of()) } else { [] }
+    // The same for the lists of attributes, with room of their own.
+    let by_attr:Map<u64,Vec<Ref>> = Map.new()
+    let attr_room:u64 = if !e.quirks && large { 16384 } else { 0 }
     let universal:[Ref] = if reduce { filtered.view_of() } else { e.index.other.view_of() }
     let gate = bucket_gate(universal)
     if top == doc.root {
@@ -601,14 +612,7 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
             if e.index.tags.get_view(doc.atoms.text(el.name)) is .Some(rs) {
                 if rs.len() >= 12 && rs.len() <= remaining && !by_tag.contains(el.name.ix) {
                     remaining -= rs.len()
-                    let keep:Vec<Ref> = []
-                    for ref in rs.view_of() {
-                        let key = ref.hit.r
-                        if ref.direct || ref.projected || possible_names(doc,rule_at(e,key).selectors.items[key.sel]) {
-                            keep.push(ref)
-                        }
-                    }
-                    by_tag.insert(el.name.ix,move keep)
+                    by_tag.insert(el.name.ix,possible_refs(e,doc,rs.view_of()))
                 }
                 if rs.len() >= 12 && by_tag.get_view(el.name.ix) is .Some(fewer) {
                     collect(e, doc, n, fewer.view_of(), tree, masks[level], subject, ordinal, st, mut hits, mut left, mut work)
@@ -617,6 +621,26 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
             if el.id != base.NO_ATOM && selector_bucket(e.index.ids, doc.atoms.text(el.id), e.quirks) is .Some(rs) { collect(e, doc, n, rs.view_of(), tree, masks[level], subject, ordinal, st, mut hits, mut left, mut work) }
             for cl in el.classes {
                 if selector_bucket(e.index.classes, doc.atoms.text(cl), e.quirks) is .Some(rs) { collect(e, doc, n, rs.view_of(), tree, masks[level], subject, ordinal, st, mut hits, mut left, mut work) }
+            }
+            if (e.index.attr_bits | e.index.value_bits) & subject != 0 {
+                for a in el.attrs {
+                    // A rule here means the attribute without a namespace, and an element has only one of a name.
+                    if !(a.ns is .None) { continue }
+                    let name = hash_of(mut hashes,doc,a.name)
+                    let here = 1u64 << (name & 63)
+                    if e.index.attr_bits & here != 0 && e.index.attrs.get_view(doc.atoms.text(a.name)) is .Some(rs) {
+                        keep_possible(mut by_attr,mut attr_room,e,doc,a.name.ix.to_u64(),rs.view_of())
+                        let some:[Ref] = if by_attr.get_view(a.name.ix.to_u64()) is .Some(fewer) { fewer.view_of() } else { rs.view_of() }
+                        collect(e, doc, n, some, tree, masks[level], subject, ordinal, st, mut hits, mut left, mut work)
+                    }
+                    if e.index.value_bits & here == 0 { continue }
+                    let key = value_key(name,a.value)
+                    if e.index.values.get_view(key) is .Some(rs) {
+                        keep_possible(mut by_attr,mut attr_room,e,doc,key,rs.view_of())
+                        let some:[Ref] = if by_attr.get_view(key) is .Some(fewer) { fewer.view_of() } else { rs.view_of() }
+                        collect(e, doc, n, some, tree, masks[level], subject, ordinal, st, mut hits, mut left, mut work)
+                    }
+                }
             }
             }
             // Equal img attributes can have different source hints.
