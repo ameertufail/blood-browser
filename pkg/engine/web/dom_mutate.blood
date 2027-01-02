@@ -261,7 +261,7 @@ priv fn take_out(mut rt: js.Runtime, n: base.NodeId, record: bool, known: u32 = 
     let custom = rt.host.dom.custom.active()
     let connected = custom && rt.host.doc.is_connected(n)
     let slot = if rt.host.doc.shadows > 0 { slot_of(rt.host, n) } else { base.NO_NODE }
-    let clamp = !removing_all && textarea_edit_changes(rt.host.doc, parent, n, "")
+    let clamp = !removing_all && textarea_edit_changes(rt.host, parent, n, "")
     rt.host.doc.remove(n)
     if clamp { textarea_text_changed(mut rt.host, parent) }
     clear_detached_modals(mut rt.host)
@@ -329,7 +329,7 @@ priv fn remove_children(mut rt: js.Runtime, parent: base.NodeId) -> Vec<base.Nod
         }
     }
     // Clamp once at the empty value, not by rebuilding every remaining suffix.
-    if rt.host.doc.is_element(parent, base.atom.TEXTAREA) {
+    if textarea_tracks_selection(rt.host, parent) {
         for n in out {
             if (rt.host.doc.at(n).kind is .Text | .CData) && rt.host.doc.at(n).text != "" {
                 textarea_text_changed(mut rt.host, parent)
@@ -395,7 +395,7 @@ pub fn move_node(mut rt: js.Runtime, parent: base.NodeId, node: base.NodeId, chi
     if rt.host.dom.live_ranges > 0 { ranges_removing(mut rt, node) }
     if rt.host.dom.live_iterators > 0 { iterators_removing(mut rt, node) }
     let slot = if rt.host.doc.shadows > 0 { slot_of(rt.host, node) } else { base.NO_NODE }
-    let clamp = textarea_edit_changes(rt.host.doc, from, node, "")
+    let clamp = textarea_edit_changes(rt.host, from, node, "")
     rt.host.doc.remove(node)
     if clamp { textarea_text_changed(mut rt.host, from) }
     if rt.host.doc.shadows > 0 { slots_removed(mut rt, from, node, slot) }
@@ -601,7 +601,7 @@ priv fn write_text(mut rt: js.Runtime, n: base.NodeId, text: str) needs { jsjit.
     if rt.host.dom.watched.len() > 0 { record_text(mut rt, n) }
     if rt.host.observe { observe_write(mut rt.host, n, "text", base.NO_NODE, "", text) }
     let parent = rt.host.doc.at(n).parent
-    let changed = textarea_edit_changes(rt.host.doc, parent, n, text)
+    let changed = textarea_edit_changes(rt.host, parent, n, text)
     rt.host.doc.set_text(n, text)
     if changed { textarea_text_changed(mut rt.host, parent) }
     if parent.is_some() { children_changed(mut rt, parent) }

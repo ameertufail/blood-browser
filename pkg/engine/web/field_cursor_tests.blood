@@ -185,3 +185,15 @@ test "selection: equivalent textarea line endings keep the direction" {
     cursor_cases(cases, true)?
     }
 }
+
+test "selection: textarea edits respect a direction even at zero and leave dirty fields alone" {
+    provide { jsjit.RunGenerated.Off } {
+    cursor_cases([
+        ("<textarea>x</textarea>", "back(e, 0, 0); e.firstChild.data = 'y'", "0,0,none"),
+        ("<textarea></textarea>", "e.append('x\\r'); back(e, 0, 0); e.append(document.createComment('x'), '\\n')", "0,0,backward"),
+        ("<textarea>x</textarea>", "back(e, 0, 0); e.append('a', 'b')", "0,0,none"),
+        ("<textarea>x</textarea>", "back(e, 0, 0); e.textContent = ''", "0,0,none"),
+        ("<textarea></textarea>", "e.value = 'dirty'; back(e, 1, 4); e.append(document.createComment('x'), '\\n'); e.lastChild.remove(); e.textContent = ''", "1,4,backward"),
+    ])?
+    }
+}

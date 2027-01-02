@@ -47,18 +47,27 @@ priv fn textarea_same_text(d: dom.Document, n: base.NodeId, text: str) -> bool {
     html_lf("$left$old$right") == html_lf("$left$text$right")
 }
 
-priv fn textarea_edit_changes(d: dom.Document, parent: base.NodeId, n: base.NodeId, text: str) -> bool {
-    parent.is_some() && d.is_element(parent, base.atom.TEXTAREA) && (d.at(n).kind is .Text | .CData) && !textarea_same_text(d, n, text)
+/// Check before scanning siblings or a batch of children. Even a collapsed
+/// selection at zero can have a direction to reset when the value changes.
+priv fn textarea_tracks_selection(h: Host, parent: base.NodeId) -> bool {
+    if parent.is_none() || !h.doc.is_element(parent, base.atom.TEXTAREA) { return false }
+    let .Some(ix) = h.html_api.fields.get_view(html_key(h, parent)) else { return false }
+    let f = h.html_api.data[ix.to_owned()]
+    !f.dirty && (f.end != 0 || f.direction != "none")
+}
+
+priv fn textarea_edit_changes(h: Host, parent: base.NodeId, n: base.NodeId, text: str) -> bool {
+    (h.doc.at(n).kind is .Text | .CData) && textarea_tracks_selection(h, parent) && !textarea_same_text(h.doc, n, text)
 }
 
 /// Inserting a node changes the value exactly when removing it again would.
 priv fn textarea_inserted(mut h: Host, parent: base.NodeId, n: base.NodeId) {
-    if textarea_edit_changes(h.doc, parent, n, "") { textarea_text_changed(mut h, parent, true) }
+    if textarea_edit_changes(h, parent, n, "") { textarea_text_changed(mut h, parent, true) }
 }
 
 /// At most one inserted character can disappear into a CRLF at a boundary.
 priv fn textarea_batch_inserted(mut h: Host, parent: base.NodeId, list: [base.NodeId]) {
-    if !h.doc.is_element(parent, base.atom.TEXTAREA) { return }
+    if !textarea_tracks_selection(h, parent) { return }
     let first = base.NO_NODE
     for n in list {
         if (h.doc.at(n).kind is .Text | .CData) && h.doc.at(n).text != "" {
@@ -66,7 +75,7 @@ priv fn textarea_batch_inserted(mut h: Host, parent: base.NodeId, list: [base.No
             first = n
         }
     }
-    if first.is_some() { textarea_inserted(mut h, parent, first) }
+    if first.is_some() && !textarea_same_text(h.doc, first, "") { textarea_text_changed(mut h, parent, true) }
 }
 
 /// A clean textarea follows its child text. Insertion cannot shorten it.
