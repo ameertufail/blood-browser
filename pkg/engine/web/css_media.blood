@@ -60,9 +60,22 @@ priv fn media_events(mut rt: js.Runtime) needs { jsjit.RunGenerated } {
     }
 }
 
-/// Nothing zooms here, so the visual viewport is the layout viewport.
+/// What shows of the layout viewport: less of it when the page is zoomed (geom_phone.blood), always from its top left corner.
 pub struct VisualViewport {}
-pub fn Window_visual_viewport(mut rt: js.Runtime) -> Handle { add_visual_viewport(mut rt, VisualViewport {}) }
+pub fn Window_visual_viewport(mut rt: js.Runtime) -> Handle {
+    // Every world asks once, and all of them mean the same one.
+    if rt.host.view.visual.is_none() {
+        let h = add_visual_viewport(mut rt, VisualViewport {})
+        rt.host.view.visual = h
+    }
+    rt.host.view.visual
+}
+/// The page was zoomed. Its layout stays, so only the visual viewport tells.
+pub fn user_zoomed(mut rt: js.Runtime) needs { jsjit.RunGenerated } {
+    let h = rt.host.view.visual
+    if h.is_none() { return }
+    let _ = fire_event(mut rt, Ref { cls: CLS_VISUAL_VIEWPORT, ix: h.ix }, "resize", false, false, false)
+}
 pub fn VisualViewport_offset_left(this: Handle) -> f64 { let _ = this; 0.0 }
 pub fn VisualViewport_offset_top(this: Handle) -> f64 { let _ = this; 0.0 }
 pub fn VisualViewport_page_left(rt: js.Runtime, this: Handle) -> f64 { let _ = this; rt.host.view.scroll.x.to_f64() }
