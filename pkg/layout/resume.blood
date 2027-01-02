@@ -229,15 +229,15 @@ pub fn Tree.try_restyle(mut t:Tree,d:dom.Document,s:css.Styles,mut db:fonts.Font
 @derive(Copy)
 pub struct Touched { pub node:base.NodeId, pub at:base.NodeId }
 
-priv enum Enclosing { Open, Sealed, Control }
+priv enum Enclosing { Open, Sealed, Control(base.NodeId) }
 
 /// What `up` or the nearest box around it means for the nodes inside. Layout
 /// doesn't look inside images, SVG or frames (`.Sealed`). It does measure
-/// the options of a select (`.Control`).
+/// the options of a select (`.Control`), hidden ones as well.
 priv fn enclosing(t:Tree,d:dom.Document,from:base.NodeId) -> Enclosing {
     let up = from
     while up.is_some() {
-        if d.is_element(up,base.atom.SELECT) || d.is_element(up,base.atom.TEXTAREA) { return .Control }
+        if d.is_element(up,base.atom.SELECT) || d.is_element(up,base.atom.TEXTAREA) { return .Control(up) }
         let b = if up.ix < t.of_node.len() { t.of_node[up.ix] } else { NONE }
         if b != NONE { return if t.boxes[b].kind is .Replaced && d.is_connected(up) { .Sealed } else { .Open } }
         up = d.at(up).parent
@@ -249,17 +249,16 @@ priv fn enclosing(t:Tree,d:dom.Document,from:base.NodeId) -> Enclosing {
 /// all the time. Such a node made no box in the last solve and makes none
 /// now. White space does, if only to drop it again.
 priv fn boxless(t:Tree,d:dom.Document,s:css.Styles,was:Vec<u32>,x:Touched) -> bool {
+    let n = x.node
+    let up = if n == x.at { d.at(n).parent } else { x.at }
+    let around = enclosing(t,d,up)
+    // A hidden option counts for the width of its select, unless that has no box either.
+    if around is .Control(field) { return stays_hidden(d,s,was,field) }
     if x.at.ix < was.len() && d.is_connected(x.at) && stays_hidden(d,s,was,x.at) { return true }
     if d.shadows != 0 && (d.at(x.at).shadow.is_some() || d.is_element(x.at,base.atom.SLOT)) { return false }
     // A ruby element lays its children out as pairs from the first node inside, whatever it is.
     if x.node != x.at && d.is_element(x.at,base.atom.RUBY) { return false }
-    let n = x.node
-    let up = if n == x.at { d.at(n).parent } else { x.at }
-    match enclosing(t,d,up) {
-        .Sealed => return true
-        .Control => return false
-        .Open => {}
-    }
+    if around is .Sealed { return true }
     if d.at(n).kind is .Text | .CData | .Fragment { return false }
     if !(d.at(n).kind is .Element) { return true }
     if n.ix < was.len() {
@@ -436,7 +435,7 @@ priv fn revive(mut t:Tree,s:css.Styles) -> Ctx {
         exprs:css.Styles { of_node:[],pool:[],texts:[],pseudos:Map.new(),exprs:s.exprs.clone(),strings:[],version:s.version }
         quirks:shared.quirks,quirky_lines:shared.quirky_lines,ifcs:move held.ifcs,items:move held.items,segs:move held.segs,runs:move held.runs
         cuts:move held.solved.cuts,oof:move oof,sticky:move sticky,widened:move widened
-        flex:[],grids:std.mem.take(mut shared.grids),grid_of:std.mem.replace(mut shared.grid_of,Map.new()),grid_area:move held.solved.grid_area
+        flex:[],grids:std.mem.take(mut shared.grids),grid_of:std.mem.replace(mut shared.grid_of,base.IdIndex {}),grid_area:move held.solved.grid_area
         grid_alias:move held.solved.grid_alias,pieces:[],ibs:[],line_stack:[],open:[],order:[],leaves:move held.leaves,live:held.solved.live
         clipped_spans:move held.solved.clipped_spans
         counted:held.solved.counted,dead:held.solved.dead,wide_tables:move held.solved.wide_tables,placed_heights:move held.solved.placed_heights,subgrid:move held.solved.subgrid,line_spans:move held.solved.line_spans,alts:move held.solved.alts,forgetful:move held.solved.forgetful
