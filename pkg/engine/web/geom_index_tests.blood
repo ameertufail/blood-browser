@@ -87,17 +87,18 @@ priv fn some_tree(mut r: std.rand.Rng, mut out: str, mut count: u64, deep: u64) 
     }
 }
 
-test "the index finds what looking at every box finds, on random pages and while they scroll and change" {
-    provide { jsjit.RunGenerated.Off } {
-    let r = std.rand.seeded(75)
-    for round in 0u64..60 {
+/// Fifteen random pages from a seed, each compared as it is and after every change. About a quarter of
+/// the time one test may take, so more pages go in a test with its own seed and not in this loop.
+priv fn random_pages_agree(seed: u64) needs { jsjit.RunGenerated } fails { std.sys.IoError } {
+    let r = std.rand.seeded(seed)
+    for round in 0u64..15 {
         let html = ""
         let count: u64 = 20 + r.below(140)
         while count > 0 { some_tree(mut r, mut html, mut count, 0) }
         let p = index_page(html)?
         defer p.close()
         let at = differs(mut p, 23)
-        if at is .Some(q) { dbg((round, q, html.clone())) }
+        if at is .Some(q) { dbg(("seed $seed page $round", q, html.clone())) }
         assert at is .None
         // Scrolling keeps the reaches, changed styles sometimes, another layout never.
         for act in ["scrollTo(0,37)", "document.querySelectorAll('div,span').forEach((e,i)=>{e.scrollTop=i*3%19;e.scrollLeft=i*5%23})",
@@ -111,11 +112,26 @@ test "the index finds what looking at every box finds, on random pages and while
                     "scrollTo(0,0)"] {
             do_script(mut p, act)
             at = differs(mut p, 41)
-            if at is .Some(q) { dbg((round, q, base.own(act), html.clone())) }
+            if at is .Some(q) { dbg(("seed $seed page $round", q, base.own(act), html.clone())) }
             assert at is .None
         }
     }
-    }
+}
+
+test "the index finds what looking at every box finds while random pages scroll and change, first seed" {
+    provide { jsjit.RunGenerated.Off } { random_pages_agree(75)? }
+}
+
+test "the index finds what looking at every box finds while random pages scroll and change, second seed" {
+    provide { jsjit.RunGenerated.Off } { random_pages_agree(76)? }
+}
+
+test "the index finds what looking at every box finds while random pages scroll and change, third seed" {
+    provide { jsjit.RunGenerated.Off } { random_pages_agree(77)? }
+}
+
+test "the index finds what looking at every box finds while random pages scroll and change, fourth seed" {
+    provide { jsjit.RunGenerated.Off } { random_pages_agree(78)? }
 }
 
 test "fixed, sticky and top layer boxes are where they are after scrolling" {
