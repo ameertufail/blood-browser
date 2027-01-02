@@ -5,9 +5,8 @@ namespace js
 /// Blood access analysis: rows of words, not new collection types.
 ///
 /// Rows: everything generated code reads (control words, counters and
-/// descriptors of functions, native address per bytecode PC); decoded
-/// instructions, three words each; compile time of the running trial
-/// (profile only).
+/// descriptors, call slots and PC targets), the slot index, profiling
+/// times, shared code and roots, publication bytes and blind-call bits.
 /// The control words, whose byte offsets baseline.blood and the stubs in
 /// bench/js/abi know, are described in docs/JS-TIERS.md.
 pub const TW_TARGETS:u64 = 0
@@ -42,7 +41,7 @@ pub const TW_LAUNCHER:u64 = 32
 /// Where the regions behind the control words begin, in words.
 pub const TW_FUNCS_AT:u64 = 33
 pub const TW_FUNCS:u64 = 34
-pub const TW_TARGETS_AT:u64 = 35
+pub const TW_DIRECTORY:u64 = 35
 pub const TW_LEFT_AT:u64 = 36
 pub const TW_ENTERED_AT:u64 = 37
 pub const TW_COMPILED:u64 = 38
@@ -54,10 +53,12 @@ pub const TW_RETIRED:u64 = 40
 pub const TW_ATTEMPTS:u64 = 41
 pub const TW_OUTER_HANDLER:u64 = 42
 pub const TW_OUTER_ENV:u64 = 43
-/// The counters of TW_FUNCS functions follow, four words each. At
-/// TW_FUNCS_AT are their descriptors, eight words each, and at TW_TARGETS_AT
-/// the native address of each of TW_TARGETS bytecode positions.
-pub const TW_FUNCTIONS:u64 = 44
+/// Target data follow the feedback slots; TW_DIRECTORY locates the
+/// PC directory. TW_FUNCS_AT locates the function-to-descriptor index.
+/// Counter/descriptor slots at TW_FUNCTIONS never move within a generation.
+pub const TW_TARGETS_AT:u64 = 44
+priv const TW_FLAT:u64 = 45
+pub const TW_FUNCTIONS:u64 = 46
 pub const TF_WORDS:u64 = 4
 pub const TF_ATTEMPTS:u64 = 0
 pub const TF_ENTRIES:u64 = 1
@@ -68,7 +69,10 @@ pub const TF_TRIALS:u64 = 3
 priv const TF_SETTLED:u64 = 0x1_0000_0000
 
 priv const ROW_CONTROL:u64 = 0
-priv const ROW_DECODED:u64 = 1
+/// Word zero counts publication traffic independently of the stats
+/// drain. The suffix holds one bit per PC through the last call
+/// compiled without a target. No operand rows or per-function Vec.
+priv const ROW_ARENA:u64 = 5
 priv const ROW_TRIAL_NS:u64 = 2
 /// Shared routines by realm: what they hold, then their addresses.
 priv const ROW_COMMON:u64 = 3
@@ -106,44 +110,104 @@ priv const PUBLISH_TRIES:u64 = 3
 
 pub fn init_tier(mut rt:Runtime) {
     if !rt.tier.is_empty() { return }
-    rt.tier.push(Vec.filled<u64>(TW_FUNCTIONS,0))
-    rt.tier[ROW_CONTROL][TW_FUNCS_AT] = TW_FUNCTIONS
-    rt.tier[ROW_CONTROL][TW_TARGETS_AT] = TW_FUNCTIONS
+    rt.tier.push(Vec.filled<u64>(TW_FUNCTIONS+2,0))
+    rt.tier[ROW_CONTROL][TW_DIRECTORY] = TW_FUNCTIONS+1
+    rt.tier[ROW_CONTROL][TW_FUNCS_AT] = TW_FUNCTIONS+1
+    rt.tier[ROW_CONTROL][TW_TARGETS_AT] = TW_FUNCTIONS+2
     for _ in 0..4 { rt.tier.push([]) }
+    rt.tier.push([0])
 }
 
-/// Room for function `n` and all bytecode there is. Counters stay where the
-/// compiled code finds them; descriptors and targets move behind them, and
-/// their beginnings are control words for that.
-priv fn tier_room(mut rt:Runtime,n:u32) {
-    let old = rt.tier[ROW_CONTROL][TW_FUNCS]
-    if n >= old {
-        let count = std.num.max(std.num.max(old*2,256),n.to_u64()+1)
-        let funcs_at = TW_FUNCTIONS+count*TF_WORDS
-        let targets_at = funcs_at+count*TD_WORDS
-        let from_funcs = rt.tier[ROW_CONTROL][TW_FUNCS_AT]
-        let from_targets = rt.tier[ROW_CONTROL][TW_TARGETS_AT]
-        let length = rt.tier[ROW_CONTROL][TW_TARGETS]
-        let row = Vec.filled<u64>(targets_at+length,0)
-        for i in 0..TW_FUNCTIONS+old*TF_WORDS { row[i] = rt.tier[ROW_CONTROL][i] }
-        for i in 0..old*TD_WORDS { row[funcs_at+i] = rt.tier[ROW_CONTROL][from_funcs+i] }
-        for i in 0..length { row[targets_at+i] = rt.tier[ROW_CONTROL][from_targets+i] }
-        row[TW_FUNCS] = count
-        row[TW_FUNCS_AT] = funcs_at
-        row[TW_TARGETS_AT] = targets_at
-        rt.tier[ROW_CONTROL] = move row
+// Native and return stubs read this directory too. Each page contains
+// 64 addresses; uncompiled pages share a read-only page of zeroes.
+// Store a bias, not a pointer: adding the absolute PC yields an index in
+// this control row. grow_sites rebases the directory between entries.
+priv const TARGET_SHIFT:u32 = 6
+priv const TARGET_PAGE:u64 = 64
+// Grow a contiguous prefix up to half a chunk. After that use
+// sparse pages. Both share the same stub, so the change of storage
+// doesn't force recompilation. Keep the existing refresh boundary.
+priv const FLAT_LIMIT:u64 = jsjit.ARENA_CHUNK/16
+priv const REFRESH_LIMIT:u64 = jsjit.ARENA_CHUNK/4
+
+@inline(always)
+@overflow(wrap)
+priv fn target_index(c:[u64],pc:u32) -> u64 {
+    // Use the same one-load prefix as the early stubs. In either
+    // case the caller has checked the PC against TW_TARGETS.
+    if pc < c[TW_FLAT] { return c[TW_TARGETS_AT]+TARGET_PAGE+pc.to_u64() }
+    c[c[TW_DIRECTORY]+(pc>>TARGET_SHIFT).to_u64()]+pc.to_u64()
+}
+
+priv fn target_room(mut rt:Runtime,start:u32,end:u32,limit:u64) {
+    let count = rt.tier[ROW_CONTROL][TW_FUNCS_AT]-rt.tier[ROW_CONTROL][TW_DIRECTORY]
+    let need = (limit+63)/64
+    if need > count {
+        grow_sites(mut rt,rt.tier[ROW_CONTROL][TW_FUNCS],0,0,std.num.max(count*2,need))
     }
-    let end = rt.tier[ROW_CONTROL][TW_TARGETS_AT]+rt.code.len()
-    while rt.tier[ROW_CONTROL].len() < end { rt.tier[ROW_CONTROL].push(0) }
-    rt.tier[ROW_CONTROL][TW_TARGETS] = rt.code.len()
-    while rt.tier[ROW_DECODED].len() < rt.code.len()*3 { rt.tier[ROW_DECODED].push(0) }
+    target_pages(mut rt.tier[ROW_CONTROL],start,end,limit)
+}
+
+priv fn append_targets(mut c:Vec<u64>,end:u64) {
+    let len = c.len()
+    if end > c.cap() { c.reserve(std.num.max(len,end-len)) }
+    zero_words(mut c,len,end)
+}
+
+@overflow(wrap)
+priv fn target_pages(mut c:Vec<u64>,start:u32,end:u32,limit:u64) {
+    let dir = c[TW_DIRECTORY]
+    let zero = c[TW_TARGETS_AT]
+    if c[TW_TARGETS] == 0 {
+        append_targets(mut c,zero+TARGET_PAGE)
+    }
+    let prior = (c[TW_TARGETS]+63)/64
+    let need = (limit+63)/64
+    c[TW_TARGETS] = limit
+    if limit <= FLAT_LIMIT {
+        c[TW_FLAT] = limit
+        for i in prior..need { c[dir+i] = zero+TARGET_PAGE }
+        append_targets(mut c,zero+(need+1)*TARGET_PAGE)
+        return
+    }
+    for i in prior..need { c[dir+i] = zero-i*TARGET_PAGE }
+    for i in (start.to_u64()/64)..(end.to_u64()+63)/64 {
+        if c[dir+i]+i*TARGET_PAGE == zero {
+            c[dir+i] = c.len()-i*TARGET_PAGE
+            let to = c.len()+TARGET_PAGE
+            append_targets(mut c,to)
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn tier_room(mut rt:Runtime,n:u32) {
+    reserve_func(mut rt,n)
+    target_room(mut rt,rt.funcs[n].start,rt.funcs[n].end,rt.code.len())
+}
+
+@inline(always)
+priv fn blind_call(bits:[u64],pc:u32) -> bool {
+    let i = 1+(pc.to_u64()>>6)
+    i < bits.len() && bits[i] & (1u64<<(pc&63)) != 0
+}
+
+priv fn mark_blind(mut bits:Vec<u64>,pc:u32) {
+    let i = 1+(pc.to_u64()>>6)
+    while bits.len() <= i { bits.push(0) }
+    bits[i] |= 1u64<<(pc&63)
 }
 
 /// Take back the addresses of one function.
-priv fn unpublish(mut rt:Runtime,n:u32) {
-    let targets = rt.tier[ROW_CONTROL][TW_TARGETS_AT]
-    for pc in rt.funcs[n].start..rt.funcs[n].end { rt.tier[ROW_CONTROL][targets+pc.to_u64()] = 0 }
-    let at = rt.tier[ROW_CONTROL][TW_FUNCS_AT]+n.to_u64()*TD_WORDS
+priv fn unpublish(mut rt:Runtime,n:u32) needs { jsjit.RunGenerated } {
+    for pc in rt.funcs[n].start..rt.funcs[n].end {
+        let ix = target_index(rt.tier[ROW_CONTROL],pc)
+        rt.tier[ROW_CONTROL][ix] = 0
+        if blind_call(rt.tier[ROW_ARENA],pc) {
+            rt.tier[ROW_ARENA][1+(pc.to_u64()>>6)] &= ~(1u64<<(pc&63))
+        }
+    }
+    let at = rt.tier[ROW_CONTROL][rt.tier[ROW_CONTROL][TW_FUNCS_AT]+n.to_u64()]
     for i in 0..TD_WORDS { rt.tier[ROW_CONTROL][at+i] = 0 }
 }
 
@@ -160,7 +224,7 @@ priv fn publish_stubs(mut rt:Runtime) -> bool needs { jsjit.RunGenerated } {
     // Every call and return runs through these: each begins a cache line.
     while m.bytes.len()%64 != 0 { m.bytes.push(0xcc) }
     let call_at = m.bytes.len()
-    m.native_stub()
+    if rt.code.len() <= FLAT_LIMIT { m.native_stub() } else { m.paged_native_stub() }
     if profile {
         // Both template failure exits end with a single RET.
         m.bytes.truncate(m.bytes.len()-1)
@@ -169,7 +233,7 @@ priv fn publish_stubs(mut rt:Runtime) -> bool needs { jsjit.RunGenerated } {
     }
     while m.bytes.len()%64 != 0 { m.bytes.push(0xcc) }
     let ret_at = m.bytes.len()
-    m.return_stub()
+    if rt.code.len() <= FLAT_LIMIT { m.return_stub() } else { m.paged_return_stub() }
     if profile {
         m.bytes.truncate(m.bytes.len()-1)
         m.stamp((TW_LEFT_AT*8).to_u32())
@@ -251,6 +315,7 @@ priv fn publish_function(mut rt:Runtime, f:Func, trace:bool, n:u32) -> (Baseline
         // No plan for these facts: resetting the arena cannot help.
         let .Some(ready) = publish_common(mut rt) else { break }
         if ready {
+            reserve_func(mut rt,n)
             let start = std.perf.now_ns()
             let plan = baseline_compile(rt,f,trace,n)
             rt.tier[ROW_CONTROL][TW_COMPILE_NS] += std.perf.now_ns()-start
@@ -289,21 +354,47 @@ priv fn publish_function(mut rt:Runtime, f:Func, trace:bool, n:u32) -> (Baseline
 }
 
 /// Drop every native address and what was counted for it. Functions that
-/// had code are one event from compiling again. The memory belongs to the
-/// arena, so there is nothing to release: `rt.tier = []` is always safe.
+/// had code are one event from compiling again. Only a reset reuses addresses.
 pub fn forget_tier(mut rt:Runtime) {
     if rt.tier.is_empty() { return }
+    // Before recycling any function or bytecode numbers, invalidate
+    // both compiled callers and observations that could name them.
+    forget_addresses(mut rt)
+    rt.tier[ROW_CALLS] = []
+    let row = Vec.filled<u64>(TW_FUNCTIONS+2,0)
+    std.buf.copy_from_slice<u64>(mut row.items,0,rt.tier[ROW_CONTROL],0,TW_FUNCTIONS)
+    row[TW_FUNCS] = 0
+    row[TW_TARGETS] = 0
+    row[TW_DIRECTORY] = TW_FUNCTIONS+1
+    row[TW_FUNCS_AT] = TW_FUNCTIONS+1
+    row[TW_TARGETS_AT] = TW_FUNCTIONS+2
+    row[TW_FUNCTIONS+1] = rt.tier[ROW_CONTROL][rt.tier[ROW_CONTROL][TW_TARGETS_AT]-1]
+    rt.tier[ROW_CONTROL] = move row
+}
+
+/// Arena reset alone changes no bytecode or function identity.
+priv fn forget_addresses(mut rt:Runtime) {
+    if rt.tier.is_empty() { return }
     rt.tier[ROW_CONTROL][TW_ATTEMPTS] = tier_attempts(rt)
+    rt.tier[ROW_CONTROL][TW_LAUNCHER] = 0
     for i in 0..rt.funcs.len() {
-        if rt.funcs[i].heat == HEAT_DONE { rt.funcs[i].heat = 1 }
+        if rt.funcs[i].heat == HEAT_DONE {
+            rt.funcs[i].heat = 1
+        }
     }
-    for i in TW_FUNCTIONS..rt.tier[ROW_CONTROL].len() { rt.tier[ROW_CONTROL][i] = 0 }
+    // Site observations contain no machine pointers. Don't re-enable
+    // an unstable site just because the arena changed generations.
+    let at = rt.tier[ROW_CONTROL][TW_TARGETS_AT]
+    let last = at-1-site_words(rt.tier[ROW_CONTROL])
+    for i in TW_FUNCTIONS..last { rt.tier[ROW_CONTROL][i] = 0 }
+    rt.tier[ROW_CONTROL].truncate(at)
+    rt.tier[ROW_CONTROL][TW_TARGETS] = 0
+    rt.tier[ROW_CONTROL][TW_FLAT] = 0
     for i in 0..rt.tier[ROW_TRIAL_NS].len() { rt.tier[ROW_TRIAL_NS][i] = 0 }
     // No target survives. A pending side exit already copied its Step;
     // a forced collection before that copy resumes through the interpreter.
-    for i in 0..rt.tier[ROW_DECODED].len() { rt.tier[ROW_DECODED][i] = 0 }
     rt.tier[ROW_CONTROL][TW_TARGET] = 0
-    rt.tier[ROW_CONTROL][TW_LAUNCHER] = 0
+    rt.tier[ROW_ARENA].truncate(1)
     rt.tier[ROW_BUILT].clear()
     forget_common(mut rt)
 }
@@ -364,24 +455,18 @@ priv fn tier_up(mut rt:Runtime, n:u32) needs { jsjit.RunGenerated } {
     if trace { rt.tier[ROW_TRIAL_NS][n] = elapsed+16 }
     tier_room(mut rt,n)
     rt.funcs[n].heat = HEAT_DONE
-    let targets = rt.tier[ROW_CONTROL][TW_TARGETS_AT]
     rt.tier[ROW_CONTROL][TW_COMPILED] += 1
     rt.tier[ROW_CONTROL][TW_BYTES] += plan.asm64.bytes.len()
     rt.tier[ROW_CONTROL][TW_OPS] += plan.instructions.to_u64()
     for i in f.start..f.end {
         let off = plan.asm64.labels[i-f.start]
         if off >= plan.asm64.bytes.len() { continue }
-        let idx = i.to_u64()*3
-        let d = decode_base(rt,i)
-        let ins = rt.code[i].to_u64()
-        rt.tier[ROW_DECODED][idx] = ins | (d.a.to_u64()<<32)
-        rt.tier[ROW_DECODED][idx+1] = d.b.to_u64() | (d.c.to_u64()<<32)
-        rt.tier[ROW_DECODED][idx+2] = (ins&127) | (d.next.to_u64()<<32)
-        rt.tier[ROW_CONTROL][targets+i.to_u64()] = p+off.to_u64()
+        let ix = target_index(rt.tier[ROW_CONTROL],i)
+        rt.tier[ROW_CONTROL][ix] = p+off.to_u64()
     }
     for v in plan.built { if !rt.tier[ROW_BUILT].contains(v) { rt.tier[ROW_BUILT].push(v) } }
-    for pc in plan.blind { rt.tier[ROW_DECODED][pc.to_u64()*3+2] |= STEP_BLIND }
-    let ix = rt.tier[ROW_CONTROL][TW_FUNCS_AT]+n.to_u64()*TD_WORDS
+    for pc in plan.blind { mark_blind(mut rt.tier[ROW_ARENA],pc) }
+    let ix = rt.tier[ROW_CONTROL][rt.tier[ROW_CONTROL][TW_FUNCS_AT]+n.to_u64()]
     let mode = if f.kind is .Normal | .Method { if f.strict { 1u64 } else { 2u64 } }
         else if f.kind is .Arrow { if rt.units[f.unit].tree.is_module { 4u64 } else { 3u64 } }
         else if f.kind is .ClassConstructor { 5u64 } else { 0u64 }
@@ -501,13 +586,13 @@ priv fn tier_check(mut rt:Runtime,fi:u64,pc:u32,heat:bool) -> bool needs { jsjit
 }
 
 @inline
-priv fn tier_target(rt:Runtime,pc:u32) -> u64 { target_word(rt.tier[ROW_CONTROL],pc) }
+pub fn tier_target(rt:Runtime,pc:u32) -> u64 { target_word(rt.tier[ROW_CONTROL],pc) }
 
 @inline
 @overflow(wrap)
 priv fn target_word(c:[u64],pc:u32) -> u64 {
     if c.len() < TW_FUNCTIONS || pc >= c[TW_TARGETS] { return 0 }
-    c[c[TW_TARGETS_AT]+pc.to_u64()]
+    c[target_index(c,pc)]
 }
 
 /// The driver. It moves between generated code and the interpreter until
@@ -626,8 +711,8 @@ priv fn tier_dispatch(mut rt:Runtime,entry:u64) -> Value needs { jsjit.RunGenera
                 let flags = rt.frames[fi].flags
                 if rt.handlers.len() == rt.frames[fi].handler &&
                     (flags == 0 || (flags == FRAME_CONSTRUCT && !(rt.funcs[func].kind is .DerivedConstructor))) {
-                    let dst = rt.tier[ROW_DECODED][at.to_u64()*3]>>32
-                    let result = rt.stack[base+dst.to_u32()]
+                    let dst = decode_base(rt,at).a
+                    let result = rt.stack[base+dst]
                     // A constructor gives its object unless it returns one.
                     if flags != 0 && !result.is_object() { result = rt.stack[base+2] }
                     let args = rt.frames[fi].window
@@ -642,11 +727,11 @@ priv fn tier_dispatch(mut rt:Runtime,entry:u64) -> Value needs { jsjit.RunGenera
                 }
             } else {
                 if misses >= window { judge_trial(mut rt,func) }
-                next = tier_step(mut rt,step_at(rt.tier[ROW_DECODED],at,fi,base,misses <= window>>left.settled))?
+                next = tier_step(mut rt,step_at(rt.code,at,fi,base,misses <= window>>left.settled))?
             }
             if next == STEP_OTHER {
                 // The interpreter goes on from here to its next event.
-                if reason != 0 && reason != 4 { rt.tier[ROW_CONTROL][TW_FUNCTIONS+func.to_u64()*TF_WORDS+TF_MISSES] += 2*cost }
+                if reason != 0 && reason != 4 { rt.tier[ROW_CONTROL][counter_index(rt.tier[ROW_CONTROL],func)+TF_MISSES] += 2*cost }
                 rt.frames[fi].pc = at
                 let v = interpret(mut rt,entry)?
                 if !v.is_empty() { return v }
@@ -675,7 +760,7 @@ priv struct ExitWords { depth:u64, top:u64, bump:u64, handler:u64, misses:u64, s
 @overflow(wrap)
 priv fn write_entry(mut c:[u64],pc:u32,depth:u64,base:u32,age:u64,w:EntryWords) -> u64 {
     if age == 0 || c.len() < TW_FUNCTIONS || c[TW_GENERATION] != age || pc >= c[TW_TARGETS] { return 0 }
-    let target = c[c[TW_TARGETS_AT]+pc.to_u64()]
+    let target = c[target_index(c,pc)]
     if target == 0 { return 0 }
     c[TW_DEPTH] = depth
     c[TW_TOP] = w.top
@@ -698,8 +783,8 @@ priv fn write_entry(mut c:[u64],pc:u32,depth:u64,base:u32,age:u64,w:EntryWords) 
 priv fn read_exit(mut c:[u64],reason:u64,n:u32,cost:u64) -> ExitWords {
     if c.len() < TW_FUNCTIONS { return ExitWords { depth:1, top:0, bump:0, handler:0, misses:0, settled:2 } }
     // The following word is the generation, not a sixth counter.
-    if reason < 5 { c[TW_EXITS+reason] += 1 }
-    let at = TW_FUNCTIONS+n.to_u64()*TF_WORDS+TF_MISSES
+    if reason < 5 { c[TW_EXITS+reason] += 1 } else { return ExitWords { depth:1, top:0, bump:0, handler:0, misses:0, settled:2 } }
+    let at = counter_index(c,n)+TF_MISSES
     let misses = c[at]+(if reason == 0 { 0u64 } else { cost })
     c[at] = misses
     ExitWords { depth:c[TW_DEPTH], top:c[TW_TOP], bump:c[TW_BUMP], handler:c[TW_HANDLER], misses
@@ -708,8 +793,8 @@ priv fn read_exit(mut c:[u64],reason:u64,n:u32,cost:u64) -> ExitWords {
 
 @overflow(wrap)
 priv fn move_miss(mut c:[u64],from:u32,to:u32,cost:u64) -> u64 {
-    c[TW_FUNCTIONS+from.to_u64()*TF_WORDS+TF_MISSES] -= cost
-    let at = TW_FUNCTIONS+to.to_u64()*TF_WORDS+TF_MISSES
+    c[counter_index(c,from)+TF_MISSES] -= cost
+    let at = counter_index(c,to)+TF_MISSES
     c[at] += cost
     c[at]
 }
@@ -725,14 +810,18 @@ priv fn settings(c:[u64]) -> (u64,bool) { (c[TW_POLICY],c[TW_STRESS] != 0) }
 @overflow(wrap)
 priv fn descriptor(c:[u64],n:u32,word:u64) -> u64 {
     if n >= c[TW_FUNCS] { return 0 }
-    c[c[TW_FUNCS_AT]+n.to_u64()*TD_WORDS+word]
+    let at = c[c[TW_FUNCS_AT]+n.to_u64()]
+    if at == 0 { 0 } else { c[at+word] }
 }
 
 /// Function `n`, which runs compiled, has called a script function through
 /// the driver.
 @overflow(wrap)
 priv fn note_calls(mut c:[u64],n:u32) {
-    if n < c[TW_FUNCS] { c[c[TW_FUNCS_AT]+n.to_u64()*TD_WORDS+TD_FLAGS] |= TD_CALLS }
+    if n < c[TW_FUNCS] {
+        let at = c[c[TW_FUNCS_AT]+n.to_u64()]
+        if at != 0 { c[at+TD_FLAGS] |= TD_CALLS }
+    }
 }
 
 /// Whether function `n` calls script functions, and so needs spare frames.
@@ -772,7 +861,8 @@ priv fn profile_bucket(mut stats:Vec<u64>,pc:u32,op:u32,reason:u64) -> u64 {
 /// Closed windows are summed; open ones still count in their own slots.
 pub fn tier_attempts(rt:Runtime) -> u64 {
     let count = rt.tier[ROW_CONTROL][TW_ATTEMPTS]
-    for n in 0..rt.tier[ROW_CONTROL][TW_FUNCS] { count += rt.tier[ROW_CONTROL][TW_FUNCTIONS+n*TF_WORDS+TF_ATTEMPTS] }
+    let used = rt.tier[ROW_CONTROL][rt.tier[ROW_CONTROL][TW_DIRECTORY]-1]
+    for i in 0..used { count += rt.tier[ROW_CONTROL][TW_FUNCTIONS+i*ENTRY_STRIDE+TF_ATTEMPTS] }
     count
 }
 
@@ -802,9 +892,9 @@ priv fn retire_tier(mut rt:Runtime,n:u32,counter:u64) needs { jsjit.RunGenerated
 /// Most such calls stay below what judge_trial objects to: a callback whose regular expression was null at first.
 @cold
 priv fn now_known(mut rt:Runtime,n:u32,pc:u32,q:u8) needs { jsjit.RunGenerated } {
-    rt.tier[ROW_DECODED][pc.to_u64()*3+2] &= ~STEP_BLIND
+    rt.tier[ROW_ARENA][1+(pc.to_u64()>>6)] &= ~(1u64<<(pc&63))
     if !has_place(q) { return }
-    let counter = TW_FUNCTIONS+n.to_u64()*TF_WORDS
+    let counter = counter_index(rt.tier[ROW_CONTROL],n)
     let trials = (rt.tier[ROW_CONTROL][counter+TF_TRIALS] & (TF_SETTLED-1))+1
     if trials >= jsjit.RunGenerated.tuning().trials { return }
     unpublish(mut rt,n)
@@ -827,7 +917,7 @@ priv fn close_window(mut rt:Runtime,counter:u64) {
 /// by what it does now.
 @cold
 priv fn judge_trial(mut rt:Runtime,n:u32) needs { jsjit.RunGenerated } {
-    let counter = TW_FUNCTIONS+n.to_u64()*TF_WORDS
+    let counter = counter_index(rt.tier[ROW_CONTROL],n)
     let saved = rt.tier[ROW_CONTROL][counter+TF_ATTEMPTS]*jsjit.RunGenerated.tuning().saves+
         rt.tier[ROW_CONTROL][counter+TF_ENTRIES]*CALL_SAVES
     if rt.tier[ROW_CONTROL][counter+TF_MISSES] > saved { retire_tier(mut rt,n,counter) }
@@ -853,7 +943,7 @@ priv fn refuse_trial(mut rt:Runtime,n:u32,reason:u64) {
 priv fn record_trial(mut rt:Runtime,n:u32,reason:u64) {
     let cost = rt.tier[ROW_TRIAL_NS][n]
     if cost < 16 { return }
-    let offset = TW_FUNCTIONS+n.to_u64()*TF_WORDS
+    let offset = counter_index(rt.tier[ROW_CONTROL],n)
     let work = rt.tier[ROW_CONTROL][offset+TF_ATTEMPTS]
     let bin = 0u64
     let limit = 1u64

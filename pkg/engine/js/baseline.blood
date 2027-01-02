@@ -242,7 +242,7 @@ priv struct ExitSite { label:u32, pc:u32, reason:u32 }
 
 struct Lower {
     m:jsjit.X64
-    id:u32
+    counter:u32 = 46
     pc:u32 = 0
     next:u32 = 0
     /// Labels: shared exits by reason, routines, constants.
@@ -1032,7 +1032,7 @@ priv fn Lower.tag(mut c:Lower, dst:u8, src:u8) { c.m.mov(true,dst,src); c.m.shif
 /// of two prototypes as they are when it is compiled, so the functions that
 /// append elements keep that one, and WRITE_KEYED, which goes on there.
 pub fn baseline_routines(rt:Runtime) -> Baseline {
-    let c = Lower { id:0, m:jsjit.X64.new(), epoch:rt.epoch }
+    let c = Lower { m:jsjit.X64.new(), epoch:rt.epoch }
     c.m.reserve_plan(256)
     c.routines = c.m.label()
     for _ in 1u32..ROUTINES { let _ = c.m.label() }
@@ -3001,7 +3001,7 @@ priv const BLOCK_LENGTHS:bool = true
 
 /// Count an entry or a turn of a loop for the retirement rule.
 priv fn Lower.count(mut c:Lower, length:u32) {
-    let at = jsjit.at(R9,352+c.id*32)
+    let at = jsjit.at(R9,c.counter*8)
     if BLOCK_LENGTHS && !c.profile { c.m.alu_mem(jsjit.ADD,true,at,length) } else { c.m.inc_mem(true,at) }
 }
 
@@ -3923,7 +3923,7 @@ pub fn baseline_compile(rt:Runtime, f:Func, profile:bool=false, function_id:u32=
     // again for their sake.
     if !reaches(rt.lookup,16) || !reaches(rt.proto(P_ARRAY).ix(),8) || !reaches(rt.proto(P_OBJECT).ix(),8) { return Baseline {} }
     let words = (f.end-f.start).to_u64()
-    let c = Lower { m:jsjit.X64.new(), id:function_id, epoch:rt.epoch, profile }
+    let c = Lower { m:jsjit.X64.new(), counter:std.num.max(TW_FUNCTIONS,tier_counter(rt,function_id)).to_u32(), epoch:rt.epoch, profile }
     c.shared = words.to_u32()
     c.routines = c.shared+5
     c.pool = c.routines+ROUTINES
@@ -4061,7 +4061,7 @@ test "no code names a cell that a displacement can't reach" {
     assert reaches(last) && reaches(last,7) && !reaches(last,8) && !reaches(last+1)
     assert !reaches(0x2000_0000) && !reaches(0xffff_ffff,16)
     // The holder of a property, as a site knows it.
-    let c = Lower { m:jsjit.X64.new(), id:0, epoch:rt.epoch }
+    let c = Lower { m:jsjit.X64.new(), epoch:rt.epoch }
     let done = c.m.label()
     let other = c.m.label()
     c.known([Known { shape:1, offset:0, address:last }],true,done,other)

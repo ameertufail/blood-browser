@@ -215,20 +215,47 @@ remaining fuel below. Debt goes in as zero and is preserved on exit.
 No slice borrow survives a poll, callback, exception or collection.
 
 Runtime.tier is packed to fit the Blood access-analysis budget. Rows: the
-control row; decoded instructions (three words each: word and a, b and
-c, opcode and next PC); compile time of the running trial, when profiling.
-The control row has the control words, then from word 44 four counters per
-function (native bytecodes and side exits of this window, native calls in,
-trials), then eight descriptor words per function (start/regs,
-first_site/prefix, realm/mode, constructor shape, spill offset, prototype, new
-object header, flags: 1 for having called a script function through the
-driver, 2 for a constructor that is not derived), then a native address per bytecode position.
+control row, the call-slot index, trial times (profiling only), common routines
+and built-ins, then the publication traffic count for this generation.
+That last row also has a bitmap through the last call compiled blind.
+There are no per-function operand rows. A step copies its narrow or wide
+instruction from live bytecode before permitting any callbacks. A RET
+returns RSI in place of the consumed entry target; the corresponding
+register in the stack is still live.
+
+Starting at word 46, each lowered function gets a stable slot: four
+counters (work, avoided boundaries, exit cost, trials with flags) followed
+by eight descriptor words (start/regs, first_site/prefix, realm/mode,
+constructor shape, spill offset, prototype, new object header, flags).
+Retirement clears the descriptor but preserves the slot for reheating:
+another compiled function may still refer to the counters by index.
+A link compiled before the callee had a slot looks it up only after
+checking the live PC target. An address reset recycles the whole pool.
+
+After the slots: a count of slots used, a PC directory, then one word
+per function number up to the directory capacity (zero for absent, else
+the descriptor's index). Call feedback grows backwards from the direct
+transfer count immediately before the target table. The regions grow
+independently. No address into the control row survives an entry.
+
+Adding an absolute PC to directory entry PC >> 6 (modulo 2⁶⁴) gives the
+target's word index. Absent pages share 64 zeros at the data origin.
+Up to half a chunk of addresses, maintain a contiguous prefix following
+those zeros; beyond that allocate pages only for published ranges. The
+early stubs check prefix bounds and can continue into the sparse part;
+stubs first published on large programs need only the directory path.
+Storage changes do not force earlier publication or refresh. A resize
+rebases the directory; allocated pages retain their index relative to
+the data origin. Direct arms can use that index but must always load
+the live target. Change the templates in bench/js/abi and regenerate
+frames.blood if changing the directory layout.
 The constants TW_*, TF_* and TD_* in tier_driver.blood name them.
 
 | Word | Meaning |
 |---|---|
-| 0, 35 | number of native addresses, and the word they begin at |
-| 34, 33 | number of functions, and the word their descriptors begin at |
+| 0, 35 | exclusive PC limit, and PC directory origin |
+| 34, 33 | function directory capacity and origin |
+| 44, 45 | target data origin, exclusive flat-prefix PC limit |
 | 1, 2 and 42, 43 | inner and outer deferred handler: owner depth and PC+1, saved environment. The outer pair is used only while the inner one is |
 | 3 to 7 | relative frame depth, stack top, stack limit, handler depth, global |
 | 8, 9, 10 | call mode, native calls, native returns |
