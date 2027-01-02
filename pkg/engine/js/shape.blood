@@ -13,6 +13,14 @@
 /// number when a cached fact stops being true. A hit on a prototype also relies on the objects in
 /// between: they get `HF_WATCHED`, and any change to their shape bumps `rt.epoch`, which such caches
 /// compare.
+///
+/// ## How long they live
+///
+/// A full collection frees the dictionary shapes whose object is gone and the shapes whose prototype is gone, and
+/// their numbers are used again (`release_shapes`). Every other shape stays: code, loop plans and the intrinsics
+/// name some of them by number, and objects that come later find them again. So nobody may keep the number of a
+/// dictionary shape, or of one with a prototype that can go, unless `forget_shapes` or
+/// `forget_dead_facts` clears it there.
 namespace js
 
 /// Property attributes, in `Prop.flags` and `Desc.flags`.
@@ -37,6 +45,11 @@ pub const SF_TRIMMED: u8 = 32
 
 /// More own properties than this and an object becomes a dictionary.
 const MAX_FAST: u32 = 512
+
+/// What a shape, a property and a table without any add to `Runtime.metadata_bytes`.
+priv const SHAPE_BYTES: u64 = 32
+priv const PROP_BYTES: u64 = 24
+priv const TABLE_BYTES: u64 = 80
 
 @derive(Copy)
 pub struct Shape {
@@ -65,6 +78,7 @@ pub struct PropTable {
     pub props: Vec<Prop>
     /// Position + 1 by hash of the key, for tables that need it.
     pub index: Vec<u32>
+    /// How many aren't deleted. NIL for a table that was freed.
     pub live: u32
     pub marked: bool
 }
@@ -133,9 +147,34 @@ priv fn push_prop(mut t: PropTable, p: Prop) {
 }
 
 priv fn add_shape(mut rt: Runtime, s: Shape) -> u32 {
+    charge_metadata(mut rt, SHAPE_BYTES)
+    let free = spare_number(mut rt, SPARE_SHAPES)
+    if free != NIL {
+        rt.shapes[free] = s
+        return free
+    }
     rt.shapes.push(s)
-    charge_metadata(mut rt, 32)
     rt.shapes.len().to_u32() - 1
+}
+
+priv fn add_table(mut rt: Runtime, move t: PropTable) -> u32 {
+    charge_metadata(mut rt, TABLE_BYTES + t.props.len() * PROP_BYTES)
+    let free = spare_number(mut rt, SPARE_TABLES)
+    if free != NIL {
+        rt.tables[free] = move t
+        return free
+    }
+    rt.tables.push(move t)
+    rt.tables.len().to_u32() - 1
+}
+
+/// Take a number that was freed, or NIL.
+priv fn spare_number(mut rt: Runtime, kind: u64) -> u32 {
+    if rt.spare.is_empty() || rt.spare[kind].is_empty() { return NIL }
+    let k = rt.spare[kind].len() - 1
+    let n = rt.spare[kind][k].to_u32()
+    rt.spare[kind].truncate(k)
+    n
 }
 
 /// The shape of an object with no properties. `inline_slots` is a guess at how many it will get.
@@ -203,6 +242,7 @@ pub fn Runtime.shape_with(mut rt: Runtime, shape: u32, key: Key, flags: u32) -> 
         table = copy_table(mut rt, s.table, s.count)
     }
     push_prop(mut rt.tables[table], p)
+    charge_metadata(mut rt, PROP_BYTES)
     let to = add_shape(mut rt, Shape { table, count: s.count + 1, marked: false, ..s })
     add_transition(mut rt, Transition { from: shape, to, key: key.bits, flags })
     to
@@ -214,9 +254,7 @@ priv fn copy_table(mut rt: Runtime, from: u32, count: u32) -> u32 {
         let p = rt.tables[from].props[i]
         push_prop(mut t, p)
     }
-    rt.tables.push(move t)
-    charge_metadata(mut rt, count.to_u64() * 16 + 80)
-    rt.tables.len().to_u32() - 1
+    add_table(mut rt, move t)
 }
 
 @inline(always)
@@ -307,7 +345,7 @@ pub fn Runtime.add_prop(mut rt: Runtime, o: u32, key: Key, flags: u32, v: Value)
     let slot = rt.tables[t].props.len().to_u32()
     push_prop(mut rt.tables[t], Prop { key: key.bits, slot, flags })
     rt.shapes[shape].count = slot + 1
-    charge_metadata(mut rt, 24)
+    charge_metadata(mut rt, PROP_BYTES)
     slot_room(mut rt, o, shape, slot)
     let at = rt.slot_at(o, shape, slot)
     rt.set_val(at, v)
@@ -331,16 +369,18 @@ priv fn squeeze(mut rt: Runtime, o: u32) {
         push_prop(mut rt.tables[t], Prop { slot, ..p })
     }
     rt.shapes[shape].count = rt.tables[t].props.len().to_u32()
+    // What was deleted isn't paid for any more, or a table that is filled and emptied in turn would seem to grow.
+    release_syntax(mut rt, (old.len() - rt.tables[t].props.len()) * PROP_BYTES)
 }
 
 /// Objects with more properties than this become a dictionary when they lose one.
 priv const MAX_TRIMMED: u32 = 32
 
 /// The shape `o` gets without property `pos`, or 0 if it should become a dictionary. A dictionary has a table of its
-/// own, which stays for good: a page that deletes four properties from each of the 40,000 nodes it removes made as
-/// many. So the second object that loses the same property of the same shape gets a shape that others can have too.
-/// Not the first: in `delete waiting[id]` no shape comes back, and there would be another one for every id. And what
-/// has lost a property becomes a dictionary when it gains one, or a small cache would go through all orders of its keys.
+/// own: a page that deletes four properties from each of the 40,000 nodes it removes made as many. So the second object
+/// that loses the same property of the same shape gets a shape that others can have too. Not the first: in `delete waiting[id]`
+/// no shape comes back, and there would be another one for every id. And what has lost a property becomes a dictionary when it
+/// gains one, or a small cache would go through all orders of its keys.
 priv fn shape_without(mut rt: Runtime, o: u32, pos: u32) -> u32 {
     let from = rt.shape_of(o)
     let s = rt.shapes[from]
@@ -357,9 +397,8 @@ priv fn shape_without(mut rt: Runtime, o: u32, pos: u32) -> u32 {
         let p = rt.tables[s.table].props[k]
         if k != pos { push_prop(mut t, Prop { slot: if k > pos { p.slot - 1 } else { p.slot }, ..p }) }
     }
-    rt.tables.push(move t)
-    charge_metadata(mut rt, s.count.to_u64() * 16 + 80)
-    let to = add_shape(mut rt, Shape { table: rt.tables.len().to_u32() - 1, count: s.count - 1, flags: s.flags | SF_TRIMMED, marked: false, ..s })
+    let table = add_table(mut rt, move t)
+    let to = add_shape(mut rt, Shape { table, count: s.count - 1, flags: s.flags | SF_TRIMMED, marked: false, ..s })
     rt.transitions[i].to = to
     to
 }
@@ -491,4 +530,107 @@ priv fn has_indexes(rt: Runtime, o: u32) -> bool {
     let list = rt.heap[o + 1].to_u32()
     for i in 0u32..rt.list_cap(list) { if !rt.list_get(list, i).is_empty() { return true } }
     false
+}
+
+// -- Collection -----------------------------------------------------------------------------------
+
+/// During a full collection, when everything else is marked: mark the shapes that no object may have now but that
+/// stay, which are those without a prototype or with one that lives. True when that reached something new.
+priv fn keep_shapes(mut rt: Runtime) -> bool {
+    for i in 1..rt.shapes.len() {
+        let s = rt.shapes[i]
+        if s.marked || s.words == 0 || s.flags & SF_DICT != 0 { continue }
+        if s.proto == 0 || rt.reached(s.proto) { mark_shape(mut rt, i.to_u32()) }
+    }
+    !rt.marks.is_empty()
+}
+
+/// Free the shapes and tables that weren't marked, before the cells of their prototypes are given back. A free
+/// shape is one of no words.
+priv fn release_shapes(mut rt: Runtime) {
+    spare_lists(mut rt)
+    rt.spare[SPARE_SHAPES].clear()
+    rt.spare[SPARE_TABLES].clear()
+    let bytes: u64 = 0
+    let shared = false
+    let cached = false
+    // Backwards, so that the lowest numbers are used again first.
+    let shapes = rt.shapes.len()
+    for back in 1..shapes {
+        let i = shapes - back
+        let s = rt.shapes[i]
+        if s.marked { continue }
+        if s.words != 0 {
+            bytes += SHAPE_BYTES
+            if s.flags & SF_DICT == 0 { shared = true }
+            if s.flags & (SF_CACHED | SF_CACHED_MISS) != 0 { cached = true }
+            rt.shapes[i] = Shape { proto: 0, table: 0, count: 0, class: 0, flags: 0, words: 0, hidden: 0, inline_slots: 0, marked: false }
+        }
+        rt.spare[SPARE_SHAPES].push(i)
+    }
+    let tables = rt.tables.len()
+    for back in 1..tables {
+        let i = tables - back
+        if rt.tables[i].marked { continue }
+        if rt.tables[i].live != NIL {
+            bytes += TABLE_BYTES + rt.tables[i].props.len() * PROP_BYTES
+            rt.tables[i] = PropTable { props: [], index: [], live: NIL, marked: false }
+        }
+        rt.spare[SPARE_TABLES].push(i)
+    }
+    if bytes == 0 { return }
+    release_syntax(mut rt, bytes)
+    if shared { forget_transitions(mut rt) }
+    // Caches mark the dictionaries they rely on, but not the other shapes.
+    if shared || cached {
+        forget_shapes(mut rt)
+        // Compiled code compares with such numbers too.
+        forget_tier(mut rt)
+    }
+    for realm in 0..rt.realms.len() {
+        let known = rt.intrinsics[realm * INTRINSICS.to_u64() + REGEXP_STATICS.to_u64()]
+        if known.is_object() { rt.heap[known.ix() + 2 + RS_PROTO] = NIL.to_u64() }
+    }
+}
+
+priv fn is_freed(rt: Runtime, shape: u32) -> bool { shape != 0 && rt.shapes[shape].words == 0 }
+
+/// Take the transitions from and to freed shapes out of the table, and the roots of prototypes that are gone.
+priv fn forget_transitions(mut rt: Runtime) {
+    let size = rt.transitions.len()
+    let old = std.mem.replace(mut rt.transitions, Vec.filled(size, Transition { from: 0, to: 0, key: 0, flags: 0 }))
+    rt.transition_count = 0
+    for i in 0..old.len() {
+        let t = old[i]
+        if t.to == 0 || is_freed(rt, t.to) || (t.from & 0x8000_0000 == 0 && is_freed(rt, t.from)) { continue }
+        put_transition(mut rt.transitions, t)
+        rt.transition_count += 1
+    }
+}
+
+/// Clear the numbers of freed shapes in the caches of property sites, constructors and top-level names.
+priv fn forget_shapes(mut rt: Runtime) {
+    if is_freed(rt, rt.maker_shape) { rt.maker_shape = 0 }
+    // The closures themselves, in between, have a prototype that stays.
+    for i in 0..rt.births.len() / 2 {
+        if is_freed(rt, rt.births[2 * i + 1].to_u32()) { rt.births[2 * i + 1] = 0 }
+    }
+    for i in 0..rt.sites.len() {
+        for k in 0u32..4 {
+            if is_freed(rt, rt.sites[i].shapes[k]) { rt.sites[i].shapes[k] = 0 }
+        }
+        let receiver = rt.sites[i].inherited
+        if receiver == 0 || receiver == OF_STRING { continue }
+        // Without a holder it adds a property, and `slot` is the shape after that.
+        if is_freed(rt, receiver) || (rt.sites[i].holder == 0 && is_freed(rt, rt.sites[i].slot)) {
+            rt.sites[i].inherited = 0
+            rt.sites[i].holder = 0
+        }
+    }
+    for u in 0..rt.units.len() {
+        for i in 0..rt.units[u].bindings.len() {
+            let hit = rt.units[u].bindings[i]
+            if is_freed(rt, hit.scope) || is_freed(rt, hit.owner) { rt.units[u].bindings[i] = NameIC {} }
+        }
+    }
 }

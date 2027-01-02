@@ -1,0 +1,199 @@
+namespace js
+
+/// Call the function `code` three times, each followed by a collection. After the first, the later ones may
+/// leave next to nothing more behind.
+priv fn leaves_nothing(code: str) needs { jsjit.RunGenerated } fails { std.sys.IoError } {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let text = try {
+        let f = rt.eval_script("($code)", "round")?
+        let round = rt.root(f)
+        let first: u64 = 0
+        let shapes: u64 = 0
+        let tables: u64 = 0
+        for i in 0..3 {
+            let _ = rt.call(rt.rooted(round), UNDEFINED, [])?
+            rt.kept_clear()
+            rt.collect()
+            if i == 0 {
+                first = rt.live_bytes
+                shapes = rt.shapes.len()
+                tables = rt.tables.len()
+            }
+        }
+        assert rt.live_bytes < first + 10_000
+        assert rt.shapes.len() < shapes + 50 && rt.tables.len() < tables + 50
+        ""
+    } catch { Throw { v } => rt.format_uncaught(v) }
+    assert text == ""
+}
+
+test "objects that lost a property and gained another leave nothing behind" {
+    provide { jsjit.RunGenerated.Off } {
+        leaves_nothing("() => { for (let i = 0; i < 3000; i++) { const o = { a: 1, b: 2 }; delete o.a; o.c = i } }")?
+        // Reading it first makes the cache of the site rely on each of them, and then each gets a second shape.
+        leaves_nothing("() => { let s = 0; for (let i = 0; i < 3000; i++) { const o = { a: 1, b: 2 }; delete o.a; o.c = i; s += o.b; delete o.b; s += o.b === undefined ? 1 : 0 } return s }")?
+    }
+}
+
+test "objects with large index keys leave nothing behind" {
+    provide { jsjit.RunGenerated.Off } {
+        leaves_nothing("() => { for (let n = 0; n < 10; n++) { const m = {}; for (let i = 0; i < 1000; i++) m[100000 + i * 7] = i } }")?
+    }
+}
+
+test "one object whose keys come and go doesn't seem to grow" {
+    provide { jsjit.RunGenerated.Off } {
+        leaves_nothing("(() => { const q = {}; let n = 1000000; return () => { for (let i = 0; i < 3000; i++) { q[n] = i; delete q[n++] } } })()")?
+    }
+}
+
+test "classes made in a loop leave nothing behind, nor what their methods use" {
+    provide { jsjit.RunGenerated.Off } {
+        leaves_nothing("() => { for (let n = 0; n < 100; n++) { const data = new Array(1000).fill(n); class View { constructor() { this.n = n } size() { return data.length } } class Part extends View { more() { return super.size() } } new Part().more() } }")?
+        leaves_nothing("() => { for (let n = 0; n < 200; n++) { const p = { n }; Object.create(Object.create(p)).x = 1 } }")?
+    }
+}
+
+test "a class and what it closes over go when only a WeakRef knows them, and stay while an instance lives" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let _ = rt.eval_script("""
+        var refs = [], kept = [], byKey = new WeakMap(), key = Symbol();
+        function make(n) {
+            const data = [n];
+            class View { constructor() { this.n = n } size() { return data[0] } }
+            const v = new View();
+            refs.push(new WeakRef(View), new WeakRef(data));
+            return v;
+        }
+        for (let i = 0; i < 20; i++) make(i);
+        for (let i = 0; i < 20; i++) kept.push(make(i));
+        // A prototype that only a weak map knows, by a symbol that only a shape knows.
+        (() => { const s = Symbol(); kept.push({ [s]: 1 }); byKey.set(s, Object.create({ deep: 42 })) })();
+        0
+        """, "test.js")?
+    rt.kept_clear()
+    rt.collect()
+    rt.collect()
+    let v = rt.eval_script("""
+        const alive = refs.map(r => r.deref() !== undefined);
+        const last = kept.pop();
+        [alive.slice(0, 40).filter(x => x).length, alive.slice(40).filter(x => x).length, kept.every((v, i) => v.size() === i && v.n === i),
+            byKey.get(Object.getOwnPropertySymbols(last)[0]).deep].join()
+        """, "test.js")?
+    assert rt.to_text(v)? == "0,40,true,42"
+    }
+}
+
+/// Property sites, top-level names, additions and enumerations that saw shapes which are gone by the next round,
+/// whose numbers then belong to others.
+priv const REUSED: str = """
+    var log = [], top1 = 1;
+    const x = o => o.x, put = (o, v) => { o.x = v }, call = o => o.m(), none = o => o.none, acc = o => o.g;
+    function dict(i) {
+        const o = i % 3 == 0 ? { a: 1, x: i, b: 2 } : i % 3 == 1 ? { x: i, a: 1, b: 2, c: 3, d: 4 } : { b: 2, c: 3, d: 4, a: 1, x: i };
+        delete o.a; o.e = 1; delete o.e;
+        return o;
+    }
+    function shared(i) {
+        const P = i & 1 ? class { constructor() { this.y = 0; this.x = i } m() { return i } get g() { return -i } }
+            : class { constructor() { this.x = i; this.z = 0 } m() { return i + 0.5 } get g() { return -i } };
+        return new P();
+    }
+    function Maker(v) { this.x = v }
+    function round(r, n) {
+        let bad = 0;
+        for (let i = 0; i < n; i++) {
+            const d = dict(i + r), s = shared(i + r);
+            if (x(d) !== i + r || x(s) !== i + r || none(d) !== undefined || none(s) !== undefined) bad++;
+            put(d, 7); put(s, 8);
+            Maker.prototype = { tag: i };
+            const made = new Maker(i + r);
+            if (made.tag !== i || x(made) !== i + r) bad++;
+            if (x(d) !== 7 || x(s) !== 8 || acc(s) !== -(i + r)) bad++;
+            if (call(s) !== ((i + r) & 1 ? i + r : i + r + 0.5)) bad++;
+            const e = i & 1 ? {} : Object.create({ k: 1 });
+            put(e, i);
+            if (Object.keys(e).join() !== 'x' || x(e) !== i) bad++;
+            d.none = 5;
+            if (none(d) !== 5) bad++;
+            let keys = '';
+            for (const k in d) { keys += k; delete d[k] }
+            if (keys.length !== Object.keys(dict(i + r)).length + 4 || Object.keys(d).length) bad++;
+            globalThis['v' + (r % 3)] = i; top1 += 1; delete globalThis['v' + (r % 3)];
+            if (!/b/.test('abc') || 'abc'.replace(/b/, 'x') !== 'axc') bad++;
+        }
+        return bad + top1 - 1;
+    }
+    """
+
+test "numbers of freed shapes can be used again, whatever saw them before" {
+    provide { jsjit.RunGenerated.Off } {
+    for stress in [false, true] {
+        let rt = Runtime.new()?
+        defer rt.close()
+        let text = try {
+            let _ = rt.eval_script(REUSED, "test.js")?
+            rt.gc_stress = stress
+            let n: i32 = if stress { 6 } else { 30 }
+            let done: i32 = 0
+            for r in 0u32..(if stress { 2 } else { 6 }) {
+                let v = rt.eval_script("round($r, $n)", "round.js")?
+                done += n
+                assert v == Value.int(done)
+                rt.collect()
+            }
+            ""
+        } catch { Throw { v } => rt.format_uncaught(v) }
+        assert text == ""
+    }
+    }
+}
+
+test "compiled code and its table of facts forget freed shapes" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = Runtime.new()?
+    defer rt.close()
+    init_tier(mut rt)
+    make_lookup(mut rt)
+    let gone = rt.eval_script("globalThis.gone = new (class { constructor() { this.value = 1 } }); gone", "facts.js")?
+    let lost = rt.eval_script("globalThis.lost = { value: 1, b: 2 }; delete lost.b; lost", "facts.js")?
+    let live = rt.eval_script("globalThis.live = { value: 1 }; live", "facts.js")?
+    let (a, b, c) = (rt.shape_of(gone.ix()), rt.shape_of(lost.ix()), rt.shape_of(live.ix()))
+    let (value, done) = (js.sym.VALUE.ix(), js.sym.DONE.ix())
+    for o in [gone, lost, live] { learn_read(mut rt, o, js.sym.VALUE) }
+    learn_write(mut rt, gone, js.sym.DONE)
+    rt.tier[ROW_BUILT].push(live.bits)
+    let _ = rt.eval_script("0", "facts.js")?
+    rt.collect()
+    assert look_known(rt, a, value) && look_known(rt, a | LOOK_ADD, done) && look_known(rt, b, value) && look_known(rt, c, value)
+    let _ = rt.eval_script("gone = lost = null; 0", "facts.js")?
+    rt.collect()
+    assert !look_known(rt, a, value) && !look_known(rt, a | LOOK_ADD, done) && !look_known(rt, b, value)
+    assert look_known(rt, c, value) && rt.tier[ROW_BUILT].is_empty()
+    }
+}
+
+test "constructors forget the shapes of prototypes that are gone" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let _ = rt.eval_script("""
+        function F() { this.a = 1 }
+        F.prototype = { old: 1 };
+        var G = Object.setPrototypeOf(function () {}, { base: 1 });
+        for (let i = 0; i < 3; i++) { new F; G.prototype; new G }
+        """, "makers.js")?
+    let f = rt.eval_script("F", "makers.js")?
+    let g = rt.eval_script("G", "makers.js")?
+    let at = rt.hidden(f, 0).ix().to_u64() * 2 + 1
+    assert rt.births[at] != 0 && rt.maker_shape == rt.shape_of(g.ix())
+    let _ = rt.eval_script("F.prototype = { fresh: 2 }; G = null; 0", "makers.js")?
+    rt.collect()
+    assert rt.births[at] == 0 && rt.maker_shape == 0
+    let v = rt.eval_script("const o = new F; [o.fresh, o.old, o.a].join()", "makers.js")?
+    assert rt.to_text(v)? == "2,,1"
+    }
+}

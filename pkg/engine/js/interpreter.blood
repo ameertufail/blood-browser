@@ -203,7 +203,7 @@ priv fn link_names(mut rt: Runtime, unit: u32) {
 
 @overflow(wrap)
 priv fn closure(mut rt: Runtime, number: u32, env: Value) -> Value {
-    // The same name and shape each time. Shapes stay, and a unit holds on to its names.
+    // The same name and shape each time. Shapes of a built-in prototype stay, and a unit holds on to its names.
     let at = number.to_u64() * 2
     // A borrowed generator method can resume bytecode in another realm.
     // Func.realm is not initialized until compilation; the unit already knows.
@@ -276,7 +276,7 @@ priv fn push_frame(mut rt: Runtime, args: u32, argc: u32, target: Value, dst: u3
 /// or whose `prototype` was never read, or one that isn't a constructor.
 ///
 /// The prototype is read each time. From there to the shape of the object it is the same step as the last time, which
-/// `births` has: the prototype's cell and the shape. The shape holds on to the prototype.
+/// `births` has: the prototype's cell and the shape. When the prototype goes both do, and `forget_shapes` clears them.
 @inline(never)
 @overflow(wrap)
 priv fn push_new(mut rt: Runtime, args: u32, argc: u32, dst: u32) -> bool {
