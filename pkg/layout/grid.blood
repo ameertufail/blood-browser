@@ -1108,36 +1108,41 @@ priv fn grid_heights(mut c:Ctx,mut g:Grid,b:u32,h:f32) -> f32 {
     limits(mut g.y,g.gy).1
 }
 
+priv fn cell_width(mut c:Ctx,b:u32,x:u32,cw:f32,ch:f32,vertical:bool) -> f32 {
+    let m = c.t.boxes[x].margin
+    let align = self_align(c.st(x).justify_self,c.st(b).justify_items)
+    let sub = borrows(c,x,false)
+    let fit = !sub && (!stretches(align) || c.margin_auto(x,1) || c.margin_auto(x,3))
+    let avail = cw - m.l - m.r
+    // Block buttons shrink to their contents outside a grid. Here the
+    // grid determines their width, as it does for input/select controls.
+    let orthogonal = !vertical && c.has(x,W_INLINE) && !(c.tx(x).mode is .HorizontalTb)
+    if sub {
+        fmax(avail,c.bp_x(x))
+    } else if !fit && c.st(x).width is .Auto && (c.has(x,W_BUTTON | W_FIELD) || (orthogonal || c.t.boxes[x].kind is .Table) && c.st(x).aspect == 0.0) ||
+        // Asked for by name, stretching goes before a ratio.
+        !fit && align is .Stretch && c.st(x).aspect > 0.0 && c.st(x).width is .Auto && !(c.t.boxes[x].kind is .Replaced) {
+        c.clamp_w(x,fmax(avail,c.bp_x(x)),cw,avail)
+    } else {
+        c.auto_width(x,cw,ch,avail,fit)
+    }
+}
+
 /// Widths in the resolved columns, and the heights the contents take at them.
 /// A subgrid is always as wide as its columns; its rows are asked for one by one.
 priv fn measure_cells(mut c:Ctx,mut g:Grid,b:u32,ph:f32) {
     for a in g.cells {
         if !(c.t.boxes[a.b].kind is .Grid) { continue }
-        c.edges(a.b,span_size(g.x,a.col,a.cols))
+        c.edges(a.b,c.inline_base(a.b,span_size(g.x,a.col,a.cols),span_size(g.y,a.row,a.rows)))
         inherit_tracks(mut c,g,a,false)
     }
     for a in mut g.cells {
         let x = a.b
         let cw = span_size(g.x,a.col,a.cols)
-        c.edges(x,cw)
-        let m = c.t.boxes[x].margin
-        let align = self_align(c.st(x).justify_self,c.st(b).justify_items)
-        let sub = borrows(c,x,false)
-        let fit = !sub && (!stretches(align) || c.margin_auto(x,1) || c.margin_auto(x,3))
-        let avail = cw - m.l - m.r
-        // Block buttons shrink to their contents outside a grid. Here the
-        // grid determines their width, as it does for input/select controls.
-        let orthogonal = !g.vertical && c.has(x,W_INLINE) && !(c.tx(x).mode is .HorizontalTb)
-        if sub {
-            a.width = fmax(avail,c.bp_x(x))
-        } else if !fit && c.st(x).width is .Auto && (c.has(x,W_BUTTON | W_FIELD) || (orthogonal || c.t.boxes[x].kind is .Table) && c.st(x).aspect == 0.0) ||
-            // Asked for by name, stretching goes before a ratio.
-            !fit && align is .Stretch && c.st(x).aspect > 0.0 && c.st(x).width is .Auto && !(c.t.boxes[x].kind is .Replaced) {
-            a.width = c.clamp_w(x,fmax(avail,c.bp_x(x)),cw,avail)
-        } else {
-            // A percentage height is of the rows, which aren't the grid's height.
-            a.width = c.auto_width(x,cw,if c.st(x).pct_height && c.st(x).aspect > 0.0 { known_height(g.y,g.gy,a) } else { ph },avail,fit)
-        }
+        c.edges(x,c.inline_base(x,cw,span_size(g.y,a.row,a.rows)))
+        // A percentage height is of the rows, which aren't the grid's height.
+        let ch = if c.st(x).pct_height && c.st(x).aspect > 0.0 { known_height(g.y,g.gy,a) } else { ph }
+        a.width = cell_width(mut c,b,x,cw,ch,g.vertical)
         a.height = if borrows(c,x,true) { 0.0 } else { c.height_at(x,a.width,cw,std.f32.NAN) }
     }
 }
@@ -1187,12 +1192,16 @@ pub fn Ctx.layout_grid(mut c:Ctx,b:u32,w:f32,h:f32,ph:f32,lo:f32,hi:f32,grows:bo
         let x = a.b
         let cw = span_size(g.x,a.col,a.cols)
         let ch = span_size(g.y,a.row,a.rows)
+        c.edges(x,c.inline_base(x,cw,ch))
         let m = c.t.boxes[x].margin
         let ax = self_align(c.st(x).justify_self,c.st(b).justify_items)
         let ay = self_align(c.st(x).align_self,c.st(b).align_items)
         let stretch = borrows(c,x,true) || stretches(ay) && c.st(x).height is .Auto && !c.margin_auto(x,0) && !c.margin_auto(x,2) && (!(c.t.boxes[x].kind is .Replaced) || c.has(x,W_FIELD)) && c.st(x).aspect == 0.0
         let ht = if stretch { within(ch - m.t - m.b,c.height_limits(x,ch)) } else { std.f32.NAN }
-        let width = a.width
+        // Vertical percentage edges were provisional until the rows were sized.
+        let width = if g.vertical && c.st(x).pct_edges {
+            cell_width(mut c,b,x,cw,ch,true)
+        } else { a.width }
         let named = ax is .Stretch && !c.margin_auto(x,1) && !c.margin_auto(x,3)
         if c.st(x).aspect > 0.0 && c.st(x).width is .Auto && !(c.t.boxes[x].kind is .Replaced) && !named {
             // Now that the row is known, a box with a ratio can take its width from it.

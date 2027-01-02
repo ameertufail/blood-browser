@@ -674,7 +674,9 @@ priv fn same(a: f32, b: f32) -> bool { a == b || a.is_nan() && b.is_nan() }
 priv fn hit(c: Ctx, k: Cached, b: u32, w: f32, h: f32, def: bool, cw: f32, ch: f32, loose: bool = false) -> bool {
     if k.out.is_nan() || k.w != w || !same(k.h, h) || k.def != def || k.loose != loose { return false }
     let l = c.st(b)
-    (!l.pct_edges || same(k.cw, cw)) && (!l.pct_height && !c.quirks || same(k.ch, ch))
+    // A vertical grid row can go from indefinite to definite without changing the width.
+    (!l.pct_edges || same(c.inline_base(b,k.cw,k.ch), c.inline_base(b,cw,ch))) &&
+        (!l.pct_height && !c.quirks || same(k.ch, ch))
 }
 
 /// Border box height `b` takes at border box width `w` when left to itself.
@@ -738,12 +740,12 @@ pub fn Ctx.layout_box(mut c: Ctx, b: u32, w: f32, h: f32, def: bool, cw: f32, ch
     c.loose = NONE
     if slot != NONE && hit(c,c.measures[slot],b,w,h,def,cw,ch,loose) {
         // The caller may have changed the edges and expects them reset.
-        if c.resuming { c.edges(b,cw) }
+        if c.resuming { c.edges(b, c.inline_base(b,cw,ch)) }
         return
     }
     unsettle(mut c,b)
     lay_anew(mut c,b)
-    c.edges(b, cw)
+    c.edges(b, c.inline_base(b, cw, ch))
     c.t.boxes[b].w = w
     c.work += 1
     if slot != NONE && c.spent() && !c.measures[slot].out.is_nan() {
