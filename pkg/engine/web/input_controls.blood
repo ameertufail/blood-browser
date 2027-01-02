@@ -76,9 +76,6 @@ priv fn input_upload(mut rt: js.Runtime, n: base.NodeId, move uploads: Vec<Uploa
     true
 }
 
-/// How long after a letter the next one still goes on with it, as in Chromium.
-priv const TYPE_AHEAD_MS: u64 = 1000
-
 /// Whether the keys pass over this option. The styles must be up to date.
 priv fn option_passed(rt: js.Runtime, opt: base.NodeId) -> bool {
     let slot = rt.host.view.styles.of_node.get(opt.ix.to_u64()) ?? css.NO_STYLE
@@ -108,7 +105,7 @@ priv fn select_type(mut rt: js.Runtime, node: base.NodeId, typed: u32) needs { j
         rt.host.events.input.ahead_focus = moves
     }
     rt.host.events.input.ahead_text.push_scalar(typed)
-    rt.host.events.input.ahead_until = deadline_in(TYPE_AHEAD_MS)
+    rt.host.events.input.ahead_until = deadline_in(TYPE_AHEAD_MS.to_u64())
     let prefix = rt.host.events.input.ahead_text.clone()
     let same = true
     for c in prefix.chars() {
