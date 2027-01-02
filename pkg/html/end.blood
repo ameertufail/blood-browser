@@ -180,15 +180,8 @@ priv fn end_body(mut p: Parser, mut doc: dom.Document, t: Tag) -> bool {
         .Li => { end_named(mut p, mut doc, SCOPE | LIST) }
         .Dd | .Dt => { end_named(mut p, mut doc, SCOPE) }
         .H1 | .H2 | .H3 | .H4 | .H5 | .H6 => {
-            let i = p.open.len()
-            while i > 0 {
-                i -= 1
-                if p.open[i].flags & HEADING != 0 {
-                    cut_open(mut p, mut doc, i)
-                    return false
-                }
-                if p.open[i].flags & SCOPE != 0 { return false }
-            }
+            let at = nearest_of(p, [base.atom.H1, base.atom.H2, base.atom.H3, base.atom.H4, base.atom.H5, base.atom.H6])
+            if at > top(p).scope { cut_open(mut p, mut doc, at.to_u64() - 1) }
         }
         .A | .B | .Big | .Code | .Em | .Font | .I | .Nobr | .S | .Small | .Strike | .Strong | .Tt | .U => {
             adoption(mut p, mut doc, p.tag_name)
@@ -213,17 +206,9 @@ priv fn end_named(mut p: Parser, mut doc: dom.Document, limits: u32) -> bool {
 
 /// "Any other end tag."
 priv fn end_other(mut p: Parser, mut doc: dom.Document, name: base.Atom) {
-    if !is_open_name(p, name) { return }
-    let i = p.open.len()
-    while i > 0 {
-        i -= 1
-        if p.open[i].name == name && p.open[i].ns is .Html {
-            // The root is never closed.
-            if i > 0 { cut_open(mut p, mut doc, i) }
-            return
-        }
-        if p.open[i].flags & SPECIAL != 0 { return }
-    }
+    let at = nearest(p, name, true)
+    // The root is never closed.
+    if at > 1 && at >= top(p).special { cut_open(mut p, mut doc, at.to_u64() - 1) }
 }
 
 priv fn end_template(mut p: Parser, mut doc: dom.Document) {

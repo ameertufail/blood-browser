@@ -1,0 +1,59 @@
+/// Searches of the stack of open elements: what they find, and that they don't walk it.
+namespace html
+
+priv fn body_of(s: str) -> str {
+    let d = parse_text(s, Options {})
+    let all = serialize(d, d.root, false)
+    base.own(all[25..all.len() - 14])
+}
+
+test "an end tag closes the nearest element of its name unless something nearer stops it" {
+    // A list stops `li`, an object stops a block, a block stops other names, and a cell's table stops an outer cell.
+    assert body_of("<li><ul></li>x") == "<li><ul>x</ul></li>"
+    assert body_of("<li><div></li>x") == "<li><div></div></li>x"
+    assert body_of("<div><object></div>x") == "<div><object>x</object></div>"
+    assert body_of("<x-a><div></x-a>x") == "<x-a><div>x</div></x-a>"
+    assert body_of("<x-a><i></x-a>x") == "<x-a><i></i></x-a><i>x</i>"
+    assert body_of("<table><th><table><td></th>x")
+        == "<table><tbody><tr><th><table><tbody><tr><td>x</td></tr></tbody></table></th></tr></tbody></table>"
+    // Any heading's end tag closes the nearest heading.
+    assert body_of("<h1><h2><span></h3>x") == "<h1></h1><h2><span></span></h2>x"
+    assert body_of("<h1><object></h1>x") == "<h1><object>x</object></h1>"
+    // The names of SVG are apart from those of HTML, and spelled otherwise than in the tag.
+    assert body_of("<g><svg><g><a></g>x") == "<g><svg><g><a></a></g>x</svg></g>"
+    assert body_of("<svg><foreignObject><svg><a></foreignObject>x")
+        == "<svg><foreignObject><svg><a></a></svg></foreignObject>x</svg>"
+    assert body_of("<svg><foreignObject><p><svg><a></foreignObject>x")
+        == "<svg><foreignObject><p><svg><a>x</a></svg></p></foreignObject></svg>"
+    assert body_of("<svg><linearGradient><a></lineargradient>x") == "<svg><linearGradient><a></a></linearGradient>x</svg>"
+}
+
+test "end tags find their element after one was taken out of the middle" {
+    assert body_of("<div>1<form><div>2<x-a></form>3</x-a>4</div>5</div>6")
+        == "<div>1<form><div>2<x-a>3</x-a>4</div></form>5</div>6"
+    assert body_of("<b><div><x-a></b>1</x-a>2</div>3") == "<b></b><div><b><x-a></x-a></b>12</div>3"
+    assert body_of("<a><div><div><a>1</div>2</div>3")
+        == "<a></a><div><a></a><div><a></a><a>1</a></div><a>2</a></div><a>3</a>"
+}
+
+/// Parse `before`, 100000 times `deep` and 200000 times `tail`, and give the number of nodes. Searches that walk the
+/// stack take 20000 million steps for it.
+priv fn nodes_of(before: str, deep: str, tail: str) -> u64 {
+    let s = base.own(before)
+    for _ in 0..100000 { s.push(deep) }
+    for _ in 0..200000 { s.push(tail) }
+    parse(s, Options {}).nodes.len()
+}
+
+test "tags on a deep stack of open elements take no longer than on a flat one" {
+    // The document, `html`, `head` and `body` are 4 nodes.
+    assert nodes_of("", "<div>", "<table></table>") == 300004
+    assert nodes_of("", "<div>", "</h1>") == 100004
+    assert nodes_of("", "<div>", "</body>") == 100004
+    assert nodes_of("<li><ul>", "<span>", "</li>") == 100006
+    assert nodes_of("<div><object>", "<span>", "</div>") == 100006
+    assert nodes_of("<x-a><div>", "<span>", "</x-a>") == 100006
+    assert nodes_of("<table><th><table><td>", "<span>", "</th>") == 100012
+    assert nodes_of("<ruby>", "<span>", "<rt></rt>") == 300005
+    assert nodes_of("<svg>", "<g>", "</a>") == 100005
+}

@@ -66,3 +66,51 @@ test "100000 nested start and end tags use a flat stack" {
     assert d.nodes.len() == 100004
     assert serialize(d, d.root, false).len() == s.len() + 39
 }
+
+/// What `link` notes for each open element is what a walk down the stack finds.
+priv fn assert_links(p: Parser) {
+    for i in 0..p.open.len() {
+        let e = p.open[i]
+        let same: u32 = 0
+        let scope: u32 = 0
+        let special: u32 = 0
+        let html: u32 = 0
+        for k in 0..i + 1 {
+            let x = p.open[k]
+            let at = k.to_u32() + 1
+            if k < i && slot(x.name, x.ns is .Html) == slot(e.name, e.ns is .Html) { same = at }
+            if x.flags & SCOPE != 0 { scope = at }
+            if x.flags & SPECIAL != 0 { special = at }
+            if x.ns is .Html { html = at }
+        }
+        assert e.same == same && e.scope == scope && e.special == special && e.html == html
+    }
+    for s in 0..p.nearest.len() {
+        let want: u32 = 0
+        for i in 0..p.open.len() {
+            if slot(p.open[i].name, p.open[i].ns is .Html) == s { want = i.to_u32() + 1 }
+        }
+        assert p.nearest[s] == want
+    }
+}
+
+test "fuzz what is noted about the open elements" {
+    let tags = ["a", "b", "i", "nobr", "div", "p", "form", "template", "table", "tr", "td", "th", "caption", "li", "ul", "h1",
+        "h2", "svg", "g", "foreignObject", "math", "mi", "object", "button", "select", "ruby", "rt", "x-y"]
+    let rng = std.rand.seeded(1586)
+    for _ in 0..60 {
+        let p = Parser.new(Options { charset: "utf-8" })
+        let d = dom.Document.new()
+        for _ in 0..80 {
+            p.feed(mut d, if rng.below(5) < 2 { "</" } else { "<" })
+            p.feed(mut d, tags[rng.below(tags.len())])
+            p.feed(mut d, ">")
+            assert p.run(mut d) is .NeedInput
+            assert_links(p)
+        }
+        p.finish()
+        assert p.run(mut d) is .Done
+        assert p.open.is_empty()
+        assert_links(p)
+    }
+}

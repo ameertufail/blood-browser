@@ -9,6 +9,12 @@ priv struct Open {
     tag: Tag
     ns: dom.Ns
     flags: u32
+    // Set by `link`. Positions on the stack, all index + 1 and 0 for none. The next one down with the same name:
+    same: u32 = 0
+    // The nearest entry, from this one down, that has `SCOPE`, that has `SPECIAL` and that is an HTML element:
+    scope: u32 = 0
+    special: u32 = 0
+    html: u32 = 0
 }
 
 /// An entry of the list of active formatting elements. A marker has `NO_NODE`.
@@ -80,25 +86,56 @@ priv fn inherit(e: Open, below: u32) -> u32 {
 }
 
 priv fn push_open(mut p: Parser, mut doc: dom.Document, e: Open) {
-    let below = if p.open.len() > 0 { top(p).flags } else { 0 }
-    let e2 = e
-    e2.flags = inherit(e, below)
-    p.open.push(e2)
+    p.open.push(e)
     doc.nodes[e.node.ix].flags = doc.nodes[e.node.ix].flags | dom.F_PARSER_OPEN
-    count(mut p, e, true)
+    link(mut p, p.open.len() - 1)
 }
 
-/// `p.counts` says how many open HTML elements have each name, so that looking for one that
-/// isn't there is free however deep the stack is.
+/// Where `p.nearest` has a name: HTML elements apart from foreign ones.
 @inline
-priv fn count(mut p: Parser, e: Open, up: bool) {
-    if !(e.ns is .Html) { return }
-    while e.name.ix >= p.counts.len() { p.counts.push(0) }
-    if up { p.counts[e.name.ix] += 1 } else { p.counts[e.name.ix] -= 1 }
+priv fn slot(name: base.Atom, html: bool) -> u64 { name.ix.to_u64() * 2 + (if html { 0 } else { 1 }) }
+
+/// Work out what the entry at index `at` takes from those below, and make it the nearest of its name.
+/// With this no search has to walk the stack, which a page can make as deep as it likes.
+priv fn link(mut p: Parser, at: u64) {
+    let e = p.open[at]
+    let below = if at > 0 { p.open[at - 1] } else { NO_CONTEXT }
+    let here = at.to_u32() + 1
+    let html = e.ns is .Html
+    e.flags = inherit(e, below.flags)
+    e.scope = if e.flags & SCOPE != 0 { here } else { below.scope }
+    e.special = if e.flags & SPECIAL != 0 { here } else { below.special }
+    e.html = if html { here } else { below.html }
+    let s = slot(e.name, html)
+    while s >= p.nearest.len() { p.nearest.push(0) }
+    e.same = p.nearest[s]
+    p.nearest[s] = here
+    p.open[at] = e
+}
+
+/// Take the entry at index `at` out of `p.nearest`, after all those above it.
+@inline
+priv fn unlink(mut p: Parser, at: u64) {
+    let e = p.open[at]
+    p.nearest[slot(e.name, e.ns is .Html)] = e.same
+}
+
+/// The index + 1 of the nearest open element with this name, 0 when there is none.
+@inline
+priv fn nearest(p: Parser, name: base.Atom, html: bool) -> u32 {
+    let s = slot(name, html)
+    if s < p.nearest.len() { p.nearest[s] } else { 0 }
+}
+
+/// The same for the nearest HTML element with any of these names.
+priv fn nearest_of(p: Parser, names: [base.Atom]) -> u32 {
+    let at: u32 = 0
+    for i in 0..names.len() { at = std.num.max(at, nearest(p, names[i], true)) }
+    at
 }
 
 @inline
-priv fn is_open_name(p: Parser, name: base.Atom) -> bool { name.ix < p.counts.len() && p.counts[name.ix] > 0 }
+priv fn is_open_name(p: Parser, name: base.Atom) -> bool { nearest(p, name, true) > 0 }
 
 @inline
 priv fn is_open(doc: dom.Document, n: base.NodeId) -> bool { doc.nodes[n.ix].flags & dom.F_PARSER_OPEN != 0 }
@@ -110,7 +147,7 @@ priv fn cut_open(mut p: Parser, mut doc: dom.Document, to: u64) {
         i -= 1
         let e = p.open[i]
         doc.nodes[e.node.ix].flags = doc.nodes[e.node.ix].flags & ~dom.F_PARSER_OPEN
-        count(mut p, e, false)
+        unlink(mut p, i)
         if e.tag is .Select { finish_select(mut doc, e.node, mut p.clone_budget) }
     }
     p.open.truncate(to)
@@ -126,18 +163,22 @@ priv fn pop(mut p: Parser, mut doc: dom.Document) {
 priv fn remove_open(mut p: Parser, mut doc: dom.Document, at: u64) {
     let e = p.open[at]
     doc.nodes[e.node.ix].flags = doc.nodes[e.node.ix].flags & ~dom.F_PARSER_OPEN
-    count(mut p, e, false)
+    unlink_from(mut p, at)
     let _ = try p.open.remove(at)
-    refresh(mut p, at)
+    link_from(mut p, at)
 }
 
-/// Work out the `HAS_` bits again from index `from` up.
-priv fn refresh(mut p: Parser, from: u64) {
-    for i in from..p.open.len() {
-        let below = if i > 0 { p.open[i - 1].flags } else { 0 }
-        let e = p.open[i]
-        p.open[i].flags = inherit(e, below)
+/// Before and after a change in the middle of the stack: everything from index `from` up.
+priv fn unlink_from(mut p: Parser, from: u64) {
+    let i = p.open.len()
+    while i > from {
+        i -= 1
+        unlink(mut p, i)
     }
+}
+
+priv fn link_from(mut p: Parser, from: u64) {
+    for i in from..p.open.len() { link(mut p, i) }
 }
 
 /// The highest index of `n` on the stack.
@@ -151,16 +192,14 @@ priv fn open_index(p: Parser, n: base.NodeId) -> Option<u64> {
 }
 
 /// The index of the nearest open HTML element with this name, if no element with one of the
-/// `limits` flags is nearer.
+/// `limits` flags is nearer. The limits are `SCOPE`, with or without `LIST`, or `TABLE_SCOPE`.
 priv fn find_in_scope(p: Parser, name: base.Atom, limits: u32) -> Option<u64> {
-    if !is_open_name(p, name) { return .None }
-    let i = p.open.len()
-    while i > 0 {
-        i -= 1
-        if p.open[i].name == name && p.open[i].ns is .Html { return .Some(i) }
-        if p.open[i].flags & limits != 0 { return .None }
-    }
-    .None
+    let at = nearest(p, name, true)
+    if at == 0 { return .None }
+    let limit = if limits & TABLE_SCOPE != 0 { nearest_of(p, [base.atom.TABLE, base.atom.TEMPLATE, base.atom.HTML]) } else { top(p).scope }
+    if limits & LIST != 0 { limit = std.num.max(limit, nearest_of(p, [base.atom.OL, base.atom.UL])) }
+    if at < limit { return .None }
+    .Some(at.to_u64() - 1)
 }
 
 @inline
@@ -518,10 +557,7 @@ priv fn adoption(mut p: Parser, mut doc: dom.Document, name: base.Atom) {
                 mi = .None
             }
             doc.nodes[e.node.ix].flags = doc.nodes[e.node.ix].flags & ~dom.F_PARSER_OPEN
-            let .Some(m) = mi else {
-                count(mut p, e, false)
-                continue
-            }
+            let .Some(m) = mi else { continue }
             let made = remake(p, mut doc, p.fmt[m])
             doc.nodes[made.ix].flags = doc.nodes[made.ix].flags | dom.F_PARSER_OPEN
             p.fmt[m].node = made
@@ -553,6 +589,7 @@ priv fn adoption(mut p: Parser, mut doc: dom.Document, name: base.Atom) {
         // The stack: without the old one, and with the new one just above the furthest block.
         doc.nodes[formatting.node.ix].flags = doc.nodes[formatting.node.ix].flags & ~dom.F_PARSER_OPEN
         doc.nodes[fresh.ix].flags = doc.nodes[fresh.ix].flags | dom.F_PARSER_OPEN
+        unlink_from(mut p, si)
         let above: Vec<Open> = p.open.slice(block + 1, p.open.len())
         let entry = p.open[si]
         entry.node = fresh
@@ -565,6 +602,6 @@ priv fn adoption(mut p: Parser, mut doc: dom.Document, name: base.Atom) {
         p.open.push(furthest)
         p.open.push(entry)
         for x in above { p.open.push(x) }
-        refresh(mut p, si)
+        link_from(mut p, si)
     }
 }

@@ -27,8 +27,14 @@ priv enum Mode {
     AfterAfterFrameset
 }
 
+/// The elements that decide the mode of what is in them.
+const MODE_NAMES: [base.Atom; 14] = [
+    base.atom.TD, base.atom.TH, base.atom.TR, base.atom.TBODY, base.atom.THEAD, base.atom.TFOOT, base.atom.CAPTION,
+    base.atom.COLGROUP, base.atom.TABLE, base.atom.TEMPLATE, base.atom.HEAD, base.atom.BODY, base.atom.FRAMESET, base.atom.HTML,
+]
+
 priv fn mode_for(p: Parser) -> Mode {
-    let i = p.open.len()
+    let i = nearest_of(p, MODE_NAMES)
     while i > 0 {
         i -= 1
         let last = i == 0

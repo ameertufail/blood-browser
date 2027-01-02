@@ -657,28 +657,9 @@ priv fn foreign_end(mut p: Parser, mut doc: dom.Document) {
         script_done(mut p, mut doc)
         return
     }
-    let i = p.open.len() - 1
-    while i > 0 {
-        if same_name(doc, p.open[i].name, name) {
-            cut_open(mut p, mut doc, i)
-            return
-        }
-        i -= 1
-        if p.open[i].ns is .Html {
-            tag_by_mode(mut p, mut doc)
-            return
-        }
-    }
-}
-
-/// Whether an open element's name is the end tag's, which is in lower case.
-priv fn same_name(doc: dom.Document, a: base.Atom, low: base.Atom) -> bool {
-    if a == low { return true }
-    let x: [u8] = doc.atoms.text(a)
-    let y: [u8] = doc.atoms.text(low)
-    if x.len() != y.len() { return false }
-    for i in 0..x.len() {
-        if lower(x[i]) != y[i] { return false }
-    }
-    true
+    // Only the root is open.
+    if p.open.len() == 1 { return }
+    // The end tag's name is in lower case, an open element's may be in the spelling of SVG.
+    let at = std.num.max(nearest(p, name, false), nearest(p, fix_svg_name(p.spell, name), false))
+    if at > top(p).html { cut_open(mut p, mut doc, at.to_u64() - 1) } else { tag_by_mode(mut p, mut doc) }
 }

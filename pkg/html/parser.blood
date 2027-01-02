@@ -69,7 +69,8 @@ pub struct Parser {
     priv back: Mode = .Initial
     priv templates: Vec<Mode> = []
     priv open: Vec<Open> = []
-    priv counts: Vec<u32> = []
+    /// Per name, the index + 1 of its nearest open element. See `slot`.
+    priv nearest: Vec<u32> = []
     priv fmt: Vec<Fmt> = []
     priv kept: Vec<Vec<dom.Attr>> = []
     priv context: Open = NO_CONTEXT
