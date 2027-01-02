@@ -1,0 +1,40 @@
+namespace layout
+
+test "auto margins beside a float take all that is left on their side in both directions" {
+    let d = dom.Document.new()
+    let h = d.create_element("html")
+    let box = d.create_element("div")
+    let side = d.create_element("p")
+    d.append(d.root,h)
+    d.append(h,box)
+    d.append(box,side)
+    let db = fonts.FontDb.new()
+    let e = css.Engine.new(css.Media {})
+    // The float, the margins and whether it is right to left. Then where Chrome puts the box, and its used margins.
+    let cases:Vec<(str,str,bool,f32,f32,f32)> = [
+        ("right","margin-inline-start:auto",true,0.0,0.0,300.0), ("right","margin-right:auto",true,0.0,0.0,300.0)
+        ("left","margin-right:auto",true,60.0,0.0,240.0), ("left","margin-left:auto",true,300.0,300.0,0.0)
+        ("right","margin-left:auto",true,240.0,240.0,0.0), ("right","margin:0 auto",true,120.0,120.0,180.0)
+        ("right","margin-left:10px;margin-right:auto",true,10.0,10.0,290.0), ("left","margin-left:10px;margin-right:auto",true,60.0,10.0,240.0)
+        ("right","margin-right:auto;justify-self:start",true,0.0,0.0,300.0), ("right","",true,240.0,0.0,0.0)
+        ("left","margin-right:auto",false,60.0,0.0,240.0), ("right","margin-right:auto",false,0.0,0.0,300.0)
+        ("right","margin-left:auto",false,240.0,240.0,0.0), ("left","margin:0 auto",false,180.0,180.0,120.0)
+    ]
+    for kind in [("div","display:flex"),("div","display:grid"),("div","display:table"),("div","display:flow-root"),("div","display:block;overflow:hidden"),("canvas","display:block")] {
+        let item = d.create_element(kind.0)
+        d.append(box,item)
+        for c in cases {
+            d.set_attr(box,base.atom.STYLE,"width:400px;direction:${if c.2 { "rtl" } else { "ltr" }}")
+            d.set_attr(side,base.atom.STYLE,"float:${c.0};width:60px;height:60px;margin:0")
+            d.set_attr(item,base.atom.STYLE,"width:100px;height:20px;${kind.1};${c.1}")
+            let s = e.style_all(mut d)
+            let t = run(d,s,mut db,Map.new(),Options { viewport:base.Size { w:600.0,h:200.0 } })
+            let r = rect(t,item.ix)
+            let o = rect(t,box.ix)
+            assert r.x - o.x == c.3 && r.y == o.y && r.w == 100.0
+            let m = t.boxes[t.of_node[item.ix]].margin
+            assert m.l == c.4 && m.r == c.5
+        }
+        d.remove(item)
+    }
+}

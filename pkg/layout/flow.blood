@@ -1350,17 +1350,25 @@ priv fn root_child(mut c: Ctx, mut f: Bfc, mut k: Cont, b: u32, cleared: bool) {
             if free {
                 c.t.boxes[b].x = c.align_x(k, b, w, xl, xr)
             } else {
-                c.t.boxes[b].x = if c.margin_auto(b, 3) && c.margin_auto(b, 1) {
+                let al = c.margin_auto(b, 3)
+                let ar = c.margin_auto(b, 1)
+                let x = if al && ar {
                     l + half(fmax(r - l - w, 0.0))
-                } else if c.margin_auto(b, 3) {
+                } else if al {
                     fmax(r - w, l)
-                } else if placed && !c.margin_auto(b, 1) {
+                } else if ar {
+                    l
+                } else if placed {
                     l + c.self_shift(k.b, b, r - l - w)
                 } else if c.tx(k.b).rtl {
                     fmax(r - w, l)
                 } else {
                     l
                 }
+                // An `auto` margin is all that is left on its side, the float's part too.
+                if al { c.t.boxes[b].margin.l = x - xl }
+                if ar { c.t.boxes[b].margin.r = xr - x - w }
+                c.t.boxes[b].x = x
             }
             break
         }
