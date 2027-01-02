@@ -236,7 +236,8 @@ priv fn blocked_here(h: Host, b: u32, mut w: HitWalk) -> bool {
 }
 priv fn floats(h: Host, b: u32) -> bool {
     let s = box_style(h, b)
-    s < h.view.styles.pool.len() && !(h.view.styles.pool[s].float is .None) && !(h.view.tree.boxes[b].kind is .Text)
+    // An anonymous box has the style of the box around it, but doesn't float with it.
+    s < h.view.styles.pool.len() && !(h.view.styles.pool[s].float is .None) && !(h.view.tree.boxes[b].kind is .Text) && h.view.tree.boxes[b].node.is_some()
 }
 /// Flex and grid items paint like inline blocks: all of one, then all of the next.
 priv fn is_item(h: Host, b: u32) -> bool {

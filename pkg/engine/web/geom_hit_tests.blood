@@ -20,6 +20,33 @@ test "a point finds what is painted on top: items, blocks and floats inside inli
     }
 }
 
+test "anonymous boxes in a float don't float: floats, blocks and text in it keep their order" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("""
+        <style>body{margin:0;font:20px/40px monospace} section{float:left;clear:both;width:300px;height:50px} .f{float:left;width:60px;height:40px;margin-right:-20px} .c{display:table-cell;width:200px;height:40px}</style>
+        <section id=s1><a id=a1 class=f></a><div id=c1 class=c></div></section>
+        <section id=s2 style="float:right;clear:both"><a id=a2 class=f></a><div id=c2 class=c></div></section>
+        <section id=s3><a id=a3 class=f></a><div style="display:table-row"><div id=c3 class=c></div></div></section>
+        <section id=s4><div id=c4 class=c></div><p id=a4 style="margin:-40px 0 0;height:40px"></p></section>
+        <section id=s5><a id=a5 class=f style="margin-right:-60px"></a><div class=c><b id=c5>textext</b></div></section>
+        <section id=s6><p style="margin:0"></p><b id=c6>textext</b><a id=a6 class=f style="margin-left:-60px"></a></section>
+        <section id=s7 style="display:flex"><a id=a7 style="flex:none;width:60px;height:40px;margin-right:-60px"></a>textext</section>
+        <section id=s8><div id=c8 class=c><a id=a8 class=f></a></div></section>
+        <section id=s9></section>
+        <script>s9.attachShadow({mode:'open'}).innerHTML='<slot name=a></slot><slot></slot>';s9.innerHTML='<div id=c9 class=c></div><a id=a9 class=f slot=a></a>'</script>
+        """)?
+    defer p.close()
+    // Edge gives the same for each of these points.
+    assert p.evaluate("""
+        [1,2,3,4,5,6,7,8,9].map(i => { const r=document.getElementById('s'+i).getBoundingClientRect();
+          return [20,50].map(x => document.elementFromPoint(r.x+x, r.y+20).id).join('/') }).join()
+        """)? == "\"a1/a1,a2/a2,a3/a3,a4/a4,c5/c5,c6/c6,s7/s7,a8/a8,a9/a9\""
+    assert p.evaluate("""
+        (() => { const r=s1.getBoundingClientRect(); return document.elementsFromPoint(r.x+50, r.y+20).slice(0,3).map(e => e.id).join() })()
+        """)? == "\"a1,c1,s1\""
+    }
+}
+
 test "legacy rectangular clips exclude hit targets including positioned children" {
     provide { jsjit.RunGenerated.Off } {
     let p = Page.open(net.Handle.offline()?,PageOptions { width:160.0,height:120.0,scripts:true,visuals:false })
