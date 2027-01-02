@@ -478,7 +478,7 @@ priv fn attrs_watched(rt: js.Runtime) -> bool { (rt.host.observe || rt.host.dom.
 
 /// Set or change an attribute and tell everyone who wants to know.
 pub fn put_attr(mut rt: js.Runtime, n: base.NodeId, name: base.Atom, ns: dom.Namespace, prefix: base.Atom, value: str) {
-    if ns.ns is .None { input_before_write(mut rt, n, name) }
+    if ns.ns is .None { input_before_write(mut rt, n, name, value) }
     if name == base.atom.OPEN && ns.ns is .None && !rt.host.doc.has_attr(n, name) { queue_details(mut rt, n, false) }
     if !attrs_watched(rt) && rt.host.doc.shadows == 0 {
         rt.host.doc.set_attr_in(n, name, ns, prefix, value)
@@ -493,7 +493,7 @@ pub fn put_attr(mut rt: js.Runtime, n: base.NodeId, name: base.Atom, ns: dom.Nam
 
 /// Like `put_attr`, taking ownership of `value` without an extra copy on the fast path.
 pub fn put_attr_owned(mut rt: js.Runtime, n: base.NodeId, name: base.Atom, ns: dom.Namespace, prefix: base.Atom, move value: str) {
-    if ns.ns is .None { input_before_write(mut rt, n, name) }
+    if ns.ns is .None { input_before_write(mut rt, n, name, value) }
     if name == base.atom.OPEN && ns.ns is .None && !rt.host.doc.has_attr(n, name) { queue_details(mut rt, n, false) }
     if !attrs_watched(rt) && rt.host.doc.shadows == 0 {
         rt.host.doc.set_attr_in_owned(n, name, ns, prefix, move value)

@@ -197,3 +197,22 @@ test "selection: textarea edits respect a direction even at zero and leave dirty
     ])?
     }
 }
+
+test "selection: URL trimming moves a fresh input cursor without a prior selection" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    html_fixture(mut rt, "")
+    check_states(mut rt, """
+        function fresh(value, type, from) {
+            const e = document.createElement('input');
+            if (from) e.type = from;
+            e.defaultValue = value;
+            e.type = type;
+            return [e.value, e.selectionStart, e.selectionEnd].join(',');
+        }
+        [fresh(' hi ', 'url'), fresh('hi', 'url'), fresh(' hi ', 'password'),
+         fresh(' hi ', 'url', 'email'), fresh('  ', 'url'), fresh(' 😀 ', 'URL')].join('|')
+        """, "hi,2,2|hi,0,0| hi ,0,0|hi,0,0|,0,0|😀,2,2")?
+    }
+}

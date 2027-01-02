@@ -212,8 +212,8 @@ pub fn HTMLInputElement_set_type(mut rt: js.Runtime, this: base.NodeId, value: s
 }
 
 /// Attribute `name` of `n` is about to be written, by any way there is.
-priv fn input_before_write(mut rt: js.Runtime, n: base.NodeId, name: base.Atom) {
-    if name == base.atom.TYPE { input_before_type_write(mut rt, n) }
+priv fn input_before_write(mut rt: js.Runtime, n: base.NodeId, name: base.Atom, value: str = "") {
+    if name == base.atom.TYPE { input_before_type_write(mut rt, n, value) }
     if name == base.atom.VALUE { input_before_value_write(mut rt, n) }
 }
 
@@ -235,9 +235,19 @@ priv fn input_value_written(mut rt: js.Runtime, n: base.NodeId) {
 
 /// A changed constraint can make the displayed value differ from the last
 /// write. Capture it while the old type still supplies its sanitization.
-priv fn input_before_type_write(mut rt: js.Runtime, n: base.NodeId) {
+priv fn input_before_type_write(mut rt: js.Runtime, n: base.NodeId, next_type: str) {
     if !rt.host.doc.is_element(n, base.atom.INPUT) { return }
-    let .Some(i) = rt.host.html_api.fields.lookup(html_key(rt.host, n)) else { return }
+    let .Some(i) = rt.host.html_api.fields.lookup(html_key(rt.host, n)) else {
+        // A fresh input starts at zero. Only URL trimming can move that
+        // cursor between selectable types, even before focus or selection.
+        if lower(next_type) != "url" || !text_control(rt.host.doc, n) { return }
+        let old = input_value(rt.host, n)
+        let trimmed = input_trim(old)
+        if trimmed == "" || trimmed == old { return }
+        let fresh = field_ix(mut rt.host, n)
+        rt.host.html_api.data[fresh].text_before = .Some(move old)
+        return
+    }
     let text = text_control(rt.host.doc, n)
     if (!rt.host.html_api.data[i].dirty && !text) || input_type(rt.host.doc, n) == "file" { return }
     let current = HTMLInputElement_value(rt, n)
