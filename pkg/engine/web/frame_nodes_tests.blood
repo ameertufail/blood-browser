@@ -137,3 +137,180 @@ test "live form control values survive cross-frame adoption and importNode" {
     """)? == "\"[\\\"800\\\",\\\"800\\\",\\\"800\\\",\\\"too big\\\",\\\"950\\\",\\\"800\\\",\\\"\\\",\\\"hello\\\\nworld\\\",\\\"hello\\\\nworld\\\",2,5,\\\"kept\\\",\\\"kept\\\"]\""
     }
 }
+
+test "listeners added before a node moves to another document hear events there, in order and with their options" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<iframe></iframe>")?
+    defer p.close()
+    // From the report: a radio button of a frame.
+    assert p.evaluate("""
+        var d=frames[0].document, log=[], radio=d.createElement('input');
+        radio.type='radio';
+        radio.addEventListener('change',()=>log.push('before'));
+        document.body.appendChild(radio);
+        radio.addEventListener('change',()=>log.push('after'));
+        radio.click(); log.push(radio.checked); log.join()
+        """)? == "\"before,after,true\""
+    // The same with a script of the frame, which still holds the old object.
+    assert p.evaluate("""
+        frames[0].eval(`
+          var log=[], radio=document.createElement('input');
+          radio.type='radio';
+          radio.addEventListener('change',function(e){log.push('before',this===radio,e.target===radio)});
+          parent.document.body.appendChild(radio);
+          radio.addEventListener('change',()=>log.push('after'));
+          radio.click(); log.join()`)
+        """)? == "\"before,true,true,after\""
+    assert p.evaluate("""
+        (()=>{
+          const l=[], b=d.createElement('button'), up=d.createElement('p'), mine=new AbortController, far=new frames[0].AbortController;
+          const gone=()=>l.push('gone'), cap=()=>l.push('cap');
+          up.append('text',b);
+          b.addEventListener('click',e=>l.push('before',e.currentTarget.localName,e instanceof MouseEvent));
+          b.addEventListener('click',()=>l.push('once'),{once:true});
+          b.addEventListener('click',gone); b.addEventListener('click',cap,true);
+          b.addEventListener('click',{handleEvent(){l.push('object')}});
+          b.addEventListener('click',()=>l.push('mine'),{signal:mine.signal});
+          b.addEventListener('click',()=>l.push('far'),{signal:far.signal});
+          up.addEventListener('click',()=>l.push('up')); up.addEventListener('click',()=>l.push('down'),true);
+          document.body.append(up);
+          b.addEventListener('click',cap,true); b.removeEventListener('click',gone);
+          b.click(); l.push('|'); mine.abort(); far.abort(); b.click();
+          return l.join();
+        })()
+        """)? == "\"down,cap,before,button,true,once,object,mine,far,up,|,down,cap,before,button,true,object,up\""
+    }
+}
+
+test "every way to take a node from another document brings its listeners, and a copy has none" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<iframe></iframe><i></i>")?
+    defer p.close()
+    assert p.evaluate("""
+        (()=>{
+          const d=frames[0].document, l=[];
+          const make=(doc,name)=>{const b=doc.createElement('b');b.addEventListener('x',()=>l.push(name));b.onclick=()=>l.push(name+'!');return b};
+          const hear=(n,E=Event)=>{n.dispatchEvent(new E('x'));n.click()};
+          let b=make(d,'adopt'); document.adoptNode(b); hear(b);
+          b=make(d,'replace'); document.querySelector('i').replaceWith(b); hear(b);
+          b=make(d,'inserted'); d.body.append(b); document.body.insertBefore(b,null); hear(b);
+          b=make(document,'sent'); d.body.append(b); hear(b,frames[0].Event); hear(d.querySelector('b'),frames[0].Event);
+          const some=d.createDocumentFragment(), text=d.createTextNode('t');
+          text.addEventListener('x',()=>l.push('text')); some.append(text,make(d,'part'));
+          document.body.append(some); text.dispatchEvent(new Event('x')); hear(document.body.lastChild);
+          hear(document.importNode(make(d,'copy'),true));
+          return l.join();
+        })()
+        """)? == "\"adopt,adopt!,replace,replace!,inserted,inserted!,sent,sent!,sent,sent!,text,part,part!\""
+    }
+}
+
+test "a handler keeps its place and what a script made of it when its node moves to another document" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<iframe></iframe>")?
+    defer p.close()
+    assert p.evaluate("""
+        var w=frames[0], l=w.l=[], own=()=>l.push('own'), b=w.document.createElement('button');
+        window.who='page'; w.who='frame';
+        b.addEventListener('click',()=>l.push(1)); b.onclick=own; b.addEventListener('click',()=>l.push(2));
+        document.body.append(b); l.push(b.onclick===own);
+        b.click(); b.onclick=()=>l.push('new'); b.click(); b.onclick=null; b.click();
+        l.join()
+        """)? == "\"true,1,own,2,1,new,2,1,2\""
+    // An attribute that nothing has compiled yet runs in the new document.
+    assert p.evaluate("""
+        l.length=0;
+        for (const how of ['plain','read','over','null']) {
+          b=w.document.createElement('button');
+          b.addEventListener('click',()=>l.push(1)); b.setAttribute('onclick','l.push(window.who)'); b.addEventListener('click',()=>l.push(2));
+          if (how==='read') b.onclick;
+          if (how==='over') b.onclick=()=>l.push('over');
+          if (how==='null') b.onclick=null;
+          document.body.append(b); l.push(how); b.click();
+        }
+        l.join()
+        """)? == "\"plain,1,page,2,read,1,frame,2,over,1,over,2,null,1,2\""
+    }
+}
+
+test "a node that moves to another document while it hears an event is heard to the end, and no listener twice" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<iframe></iframe>")?
+    defer p.close()
+    assert p.evaluate("""
+        (()=>{
+          const w=frames[0], d=w.document, l=[], b=d.createElement('button');
+          d.body.append(b);
+          b.addEventListener('x',()=>{l.push('a');if(b.ownerDocument===d)document.body.append(b)});
+          b.addEventListener('x',()=>l.push('b'));
+          b.addEventListener('x',()=>l.push('once'),{once:true});
+          b.addEventListener('y',()=>l.push('y'),{once:true});
+          b.dispatchEvent(new w.Event('x')); l.push('|');
+          b.dispatchEvent(new Event('x')); b.dispatchEvent(new Event('y')); b.dispatchEvent(new Event('y'));
+          return l.join();
+        })()
+        """)? == "\"a,b,once,|,a,b,y\""
+    // A `once` listener that the event doesn't come to any more waits for the next one.
+    assert p.evaluate("""
+        (()=>{
+          const d=frames[0].document, l=[];
+          const run=(name,where,down,act,late)=>{
+            const up=d.createElement('p'), b=d.createElement('button'), at=where==='up'?up:b, once={once:true};
+            up.append(b); d.body.append(up); l.push(name);
+            at.addEventListener('click',e=>{if(b.ownerDocument===d){if(late)b.addEventListener('click',()=>l.push('late'),once);act(e);document.body.append(up)}},down);
+            b.addEventListener('click',()=>l.push('own'),once); up.addEventListener('click',()=>l.push('up'),once);
+            b.click(); l.push('|'); b.click();
+          };
+          run('down','up',true,()=>{}); run('stop','b',false,e=>e.stopPropagation()); run('now','b',false,e=>e.stopImmediatePropagation());
+          run('same','b',false,()=>{},true); run('passed','up',false,()=>{},true); run('before','b',true,()=>{},true);
+          return l.join();
+        })()
+        """)? == "\"down,own,up,|,stop,own,|,up,now,|,own,up,same,own,up,|,late,passed,own,up,|,late,before,own,late,up,|\""
+    }
+}
+
+test "listeners of a frame that was removed are silent, those of the page go on" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<iframe></iframe>")?
+    defer p.close()
+    let _ = p.evaluate("""
+        var l=[], f=document.querySelector('iframe'), w=f.contentWindow, b=w.document.createElement('button');
+        onerror=m=>{l.push(m)};
+        b.addEventListener('click',w.eval('()=>parent.l.push("frame")'));
+        b.addEventListener('click',()=>l.push('page'));
+        document.body.append(b); b.click(); l.push('|'); f.remove(); b.click();
+        for (let i=0; i<12; i++) { const x=document.createElement('iframe'); document.body.append(x); x.contentWindow.y=1; x.remove() }
+        """)?
+    sweep_documents(mut p)
+    assert p.host.parked[1].view.gone
+    assert p.evaluate("document.querySelector('button').click(); l.join()")? == "\"frame,page,|,page,page\""
+    }
+}
+
+test "an image that moves to another document loads there and says so once" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = Page.open(net.Handle.offline()?, PageOptions { visuals: true, scripts: true, width: 400.0, height: 300.0 })
+    defer p.close()
+    let _ = p.set_content("<iframe></iframe>", "https://a.test/")
+    let _ = p.evaluate("""
+        var d=frames[0].document, n={}, kept=[], row=d.createElement('p');
+        function make(k) {
+          const i=d.createElement('img'); n[k]=0; i.onload=()=>n[k]++; i.src='https://a.test/a.svg'; kept.push(i);
+          return i;
+        }
+        var early=make('early');
+        document.body.append(make('inserted')); document.adoptNode(make('adopted'));
+        row.append(make('inside')); document.body.append(row);
+        """)?
+    let _ = try p.wait(.Function("false"), 100)
+    let ix = p.host.image_ix.lookup("https://a.test/a.svg") ?? NO_SLOT
+    assert ix != NO_SLOT
+    image_arrived(mut p.host, ix, .Some(std.bytes.of_str("<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'></svg>")), "image/svg+xml")
+    let _ = try p.wait(.Function("false"), 200)
+    assert p.evaluate("Object.entries(n).join()")? == "\"early,1,inserted,1,adopted,1,inside,1\""
+    // One that had loaded before it moved loads again.
+    let _ = p.evaluate("document.body.append(early)")?
+    let _ = try p.wait(.Function("false"), 200)
+    assert p.evaluate("Object.entries(n).join()")? == "\"early,2,inserted,1,adopted,1,inside,1\""
+    }
+}

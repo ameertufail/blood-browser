@@ -215,6 +215,8 @@ priv fn invoke_step(mut rt: js.Runtime, h: Handle, event: js.Value, name: str, p
     rt.host.slots.event.at[i].phase = if at_target { 2 } else if capture { 1 } else { 3 }
     // Snapshot the length, not the callbacks: removals during iteration count.
     let end = rt.host.events.lists[k].len()
+    rt.host.slots.event.at[i].end = end
+    rt.host.slots.event.at[i].up = !capture
     let alias = legacy_type(rt.host.events.lists[k], name, Event_is_trusted(rt, h))
     let delivered: view str = if alias.is_empty() { name } else { alias }
     if !alias.is_empty() { rt.host.slots.event.at[i].name = base.own(alias) }
@@ -242,6 +244,7 @@ priv fn invoke_step(mut rt: js.Runtime, h: Handle, event: js.Value, name: str, p
             let source = listener
             while rt.class_of(source) == js.CLASS_BOUND { source = rt.hidden(source, 0) }
             let far = rt.class_of(source) == js.CLASS_PROXY && is_far(rt, source)
+            if far && listener_gone(rt, source) { continue }
             let outer: Option<(u32, js.Value)> = .None
             if !step.shadow { if far { outer = peer_event(mut rt, source, event) } else { rt.host.events.current = event } }
             listener_call(mut rt, listener, current, h, event, handler) catch {

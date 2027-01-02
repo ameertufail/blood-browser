@@ -24,6 +24,9 @@ pub struct Event {
     pub data: js.Value = js.NULL
     priv path: Vec<EventStep> = []
     priv pos: u64 = 0
+    /// Whether it is on its way up the path, and how many listeners `pos` had when it came there.
+    priv up: bool = false
+    priv end: u64 = 0
 }
 
 pub fn Event.trace(e: Event, mut m: Trace) {

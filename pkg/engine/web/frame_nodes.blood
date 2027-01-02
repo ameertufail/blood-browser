@@ -67,8 +67,12 @@ priv fn insert_peer(mut rt:js.Runtime, parent:base.NodeId, source:u32, n:base.No
     let owner = doc_of(rt.host.doc,parent)
     let target = import_peer(mut rt,owner,source,n,true,true)?
     check_insert(mut rt,parent,target,before,false)?
+    // An image loads again in a page that it comes to, in the document or not.
+    let pictures = owner == dom.PAGE && rt.host.o.visuals
     let back = peer_enter(mut rt,source)?
     let aliases:Vec<(u32,PeerRef)> = []
+    let listeners:Vec<MovedListener> = []
+    let attrs:Vec<(u32,str,str)> = []
     let i:u32 = 0
     let at = n
     let invalid = false
@@ -79,6 +83,9 @@ priv fn insert_peer(mut rt:js.Runtime, parent:base.NodeId, source:u32, n:base.No
             if ref.invalid || ref.object.doc != source { invalid = true; break }
             aliases.push((i,ref.object))
         }
+        if !export_listeners(mut rt,at,i,mut listeners) { invalid = true; break }
+        handler_attrs(rt.host,at,i,mut attrs)
+        if pictures && rt.host.doc.is_element(at,base.atom.IMG) { hush_image(mut rt.host,at) }
         at = rt.host.doc.next_in(at,n)
         i += 1
     }
@@ -106,8 +113,107 @@ priv fn insert_peer(mut rt:js.Runtime, parent:base.NodeId, source:u32, n:base.No
         rt.host.html_api.bridge.imports.insert((source,peer_key(dest,local.object.ix)),js.Value.object(alias.1.ix))
         rt.host.html_api.bridge.imports.insert((dest,key),wrapper)
     }
+    import_listeners(mut rt,target,listeners,attrs)?
+    if pictures { images_made(mut rt,target,owner) }
     insert_node(mut rt,parent,target,before)
     target
+}
+
+/// A listener on its way to another document with its node, which is the `step`th of the tree that moves.
+/// The callback and the signal of `record` are values of the old heap: `callback` and `signal` stand for them.
+priv struct MovedListener { step:u32, record:EventListenerRecord, callback:PeerValue, signal:PeerValue }
+
+/// Add what listens on `n` to `out`. The list here stays: an event may be on its way through it. False when there is no room for another handle.
+priv fn export_listeners(mut rt:js.Runtime, n:base.NodeId, step:u32, mut out:Vec<MovedListener>) -> bool {
+    let r = node_target(rt.host.doc,n)
+    let .Some(i) = rt.host.events.index.lookup(event_key(r)) else { return true }
+    for j in 0..rt.host.events.lists[i].len() {
+        let l:view EventListenerRecord = rt.host.events.lists[i][j]
+        // One that the running event still has to call, once, has nothing to hear in the new document.
+        if l.removed || (l.once && still_due(rt.host,r,l,j)) { continue }
+        let record = EventListenerRecord {
+            name: l.name.clone(), callback: l.callback, capture: l.capture, once: l.once, passive: l.passive
+            handler: l.handler, world: l.world, signal: l.signal
+        }
+        let callback = peer_export(mut rt,record.callback)
+        let signal = peer_export(mut rt,record.signal)
+        if callback.invalid || signal.invalid { return false }
+        out.push(MovedListener { step, record: move record, callback: move callback, signal: move signal })
+    }
+    true
+}
+
+/// Add the handler attributes of `n` that were looked at. What a script has put in the place of such a handler since,
+/// or that it took the handler away, must not be undone by the attribute in the new document.
+priv fn handler_attrs(h:Host, n:base.NodeId, step:u32, mut out:Vec<(u32,str,str)>) {
+    if h.events.attrs.is_empty() { return }
+    let r = node_target(h.doc,n)
+    for a in h.doc.at(n).attrs {
+        let .Some(code) = h.events.attrs.get_view((n.ix.to_u64() << 32) | a.name.ix.to_u64()) else { continue }
+        let name:view str = h.doc.atoms.text(a.name)
+        // Some handlers of a body belong to its window and stay there.
+        if handler_target(h.doc,r,name[2..]) == r { out.push((step,base.own(name),base.own(code))) }
+    }
+}
+
+/// Image `n` has moved away and loads in its new document: what still loads here must not be heard as well.
+priv fn hush_image(mut h:Host, n:base.NodeId) {
+    let r = node_target(h.doc,n)
+    let .Some(i) = h.events.index.lookup(event_key(r)) else { return }
+    for j in 0..h.events.lists[i].len() {
+        let l:view EventListenerRecord = h.events.lists[i][j]
+        if (l.name == "load" || l.name == "error") && !still_due(h,r,l,j) { h.events.lists[i][j].removed = true }
+    }
+}
+
+/// Whether an event on its way will still come to `l`, the `j`th listener of `r`.
+priv fn still_due(h:Host, r:Ref, l:EventListenerRecord, j:u64) -> bool {
+    if h.events.depth == 0 { return false }
+    let name:view str = if l.handler { handler_event(l.name) } else { l.name }
+    for k in 0..h.slots.event.at.len() {
+        let e:view Event = h.slots.event.at[k]
+        if !e.dispatching || e.immediate || e.name != name { continue }
+        for s in 0..e.path.len() {
+            if e.path[s].invocation != r { continue }
+            let due = if s == e.pos && l.capture != e.up { j < e.end }
+                else if e.stopped { false }
+                else if l.capture { !e.up && s < e.pos }
+                else { (!e.up || s > e.pos) && (e.bubbles || s == 0 || e.path[s].target == r) }
+            if due { return true }
+        }
+    }
+    false
+}
+
+/// Put what listened on the nodes of a tree onto their copies below `top`, in the same order.
+priv fn import_listeners(mut rt:js.Runtime, top:base.NodeId, list:[MovedListener], attrs:[(u32,str,str)]) needs { jsjit.RunGenerated } fails { js.Throw } {
+    let at = top
+    let i:u32 = 0
+    for m in list {
+        while i < m.step && at.is_some() { at = rt.host.doc.next_in(at,top); i += 1 }
+        let callback = peer_import(mut rt,m.callback)?
+        let signal = peer_import(mut rt,m.signal)?
+        let l = EventListenerRecord {
+            name: m.record.name.clone(), callback, capture: m.record.capture, once: m.record.once, passive: m.record.passive
+            handler: m.record.handler, world: m.record.world, signal
+        }
+        let to = listener_list(mut rt.host.events,node_target(rt.host.doc,at))
+        listen(mut rt.host.events,to,move l)
+    }
+    at = top
+    i = 0
+    for a in attrs {
+        while i < a.0 && at.is_some() { at = rt.host.doc.next_in(at,top); i += 1 }
+        let .Some(name) = rt.host.doc.atoms.find(a.1) else { continue }
+        rt.host.events.attrs.insert((at.ix.to_u64() << 32) | name.ix.to_u64(),a.2.clone())
+    }
+}
+
+/// Whether the document that the listener `v` comes from was left behind, as when its frame was removed. As in Chrome, its listeners are silent.
+priv fn listener_gone(rt:js.Runtime, v:js.Value) -> bool {
+    let .Some(ix) = rt.host.html_api.bridge.wrappers.lookup(peer_key(rt.host.at,v.ix())) else { return false }
+    let r = rt.host.html_api.bridge.refs[ix]
+    r.ix != 0 && r.doc < rt.host.documents() && frame_view(rt.host,r.doc).retired
 }
 
 /// Keep the original object's prototype, identity and expandos. Its IDL
