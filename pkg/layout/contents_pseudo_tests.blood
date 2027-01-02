@@ -1,0 +1,107 @@
+namespace layout
+
+priv const GENERATED:str = """
+    .c{display:contents}.g{display:grid}.f{display:flex}.h{display:none}
+    .after::after{content:"after";display:block}.before::before{content:"before";display:block}
+    .line::after{content:" more words"}.other::after{content:"something else";display:block}
+    .bare::before{content:"bare";display:contents}.bare2::before{content:"not the same";display:contents}
+    """
+
+/// Give `n` these classes one after the other. Each time the last layout has to go on, and to come out as a new one.
+/// The heights of `seen`, one for each class.
+priv fn heights(mut d:dom.Document, n:base.NodeId, seen:base.NodeId, classes:[str]) -> Vec<f32> needs { std.test.Asserts } {
+    let e = css.Engine.new(css.Media {})
+    e.discover_shadow_styles = false
+    let sheets:Vec<css.Sheet> = [css.parse_sheet(GENERATED,"")]
+    if d.at(seen).shadow.is_some() {
+        let scoped = css.parse_sheet(GENERATED,"")
+        scoped.in_tree(d.at(seen).shadow)
+        sheets.push(move scoped)
+    }
+    e.set_sheets(move sheets)
+    let db = fonts.FontDb.new()
+    let o = Options { viewport:base.Size { w:300.0,h:200.0 },retain:true }
+    d.log_mutations = true
+    let s = e.style_all(mut d)
+    let t = run(d,s,mut db,Map.new(),o)
+    let out:Vec<f32> = []
+    for name in classes {
+        d.changes.clear()
+        d.set_attr(n,base.atom.CLASS,name)
+        e.restyle(mut d,mut s)
+        assert t.try_restyle(d,s,mut db,Map.new(),o,[])
+        assert t.same_result(run(d,s,mut db,Map.new(),o))
+        out.push(t.boxes[t.of_node[seen.ix]].h)
+    }
+    move out
+}
+
+/// A block with lines 20 high, in the element that stands for the page.
+priv fn block(mut d:dom.Document) -> base.NodeId {
+    let root = d.create_element("div")
+    d.append(d.root,root)
+    let n = d.create_element("div")
+    d.append(root,n)
+    d.set_attr(n,base.atom.STYLE,"line-height:20px")
+    n
+}
+
+test "generated content comes to and goes from an element with display: contents" {
+    let d = dom.Document.new()
+    let out = block(mut d)
+    let n = add_label(mut d,out,"div","text")
+    d.set_attr(n,base.atom.CLASS,"c")
+    assert heights(mut d,n,out,["c after","c","c before","c before after","c other","c line","c"]) == [40.0,20.0,40.0,60.0,40.0,20.0,20.0]
+}
+
+test "generated content without a box of its own changes in an element without one" {
+    let d = dom.Document.new()
+    let out = block(mut d)
+    let n = d.create_element("div")
+    d.append(out,n)
+    d.set_attr(n,base.atom.CLASS,"c")
+    assert heights(mut d,n,out,["c bare","c bare2","c"]) == [20.0,20.0,0.0]
+}
+
+test "generated content finds the box around nested elements with display: contents" {
+    for around in ["","g","f"] {
+        let d = dom.Document.new()
+        let out = block(mut d)
+        d.set_attr(out,base.atom.CLASS,around)
+        let up = d.create_element("span")
+        d.append(out,up)
+        d.set_attr(up,base.atom.CLASS,"c")
+        let n = add_label(mut d,up,"span","text")
+        d.set_attr(n,base.atom.CLASS,"c")
+        let _ = add_label(mut d,up,"p","below")
+        let high = heights(mut d,n,out,["c after","c","c before after"])
+        // Items of a row stand side by side.
+        if around != "f" { assert high[0] == high[1] + 20.0 && high[2] == high[1] + 40.0 }
+    }
+}
+
+test "a slot and what it shows get generated content later" {
+    for inner in [true,false] {
+        let d = dom.Document.new()
+        let host = block(mut d)
+        let light = add_label(mut d,host,"div","text")
+        d.set_attr(light,base.atom.CLASS,"c")
+        let shade = d.create_shadow(host,0)
+        let slot = d.create_element("slot")
+        d.append(shade,slot)
+        let n = if inner { slot } else { light }
+        assert heights(mut d,n,host,if inner { ["after",""] } else { ["c after","c"] }) == [40.0,20.0]
+    }
+}
+
+test "generated content of an element that shows nowhere changes nothing" {
+    let d = dom.Document.new()
+    let out = block(mut d)
+    let _ = add_label(mut d,out,"div","text")
+    let gone = d.create_element("div")
+    d.append(out,gone)
+    d.set_attr(gone,base.atom.CLASS,"h")
+    let n = add_label(mut d,gone,"div","hidden")
+    d.set_attr(n,base.atom.CLASS,"c")
+    assert heights(mut d,n,out,["c after","c before","c"]) == [20.0,20.0,20.0]
+}

@@ -357,11 +357,11 @@ priv fn refusal(t:Tree,d:dom.Document,s:css.Styles,mut db:fonts.FontDb,replaced:
         let now = if i < news.len() && news[i] == keys[i] { fresh[i] } else { s.pseudos.lookup(keys[i]) ?? css.NO_STYLE }
         if held[i] == now || now < s.pool.len() && held[i] < s.pool.len() && same_making(s,held[i],now) { continue }
         if keys[i].1 is .FirstLetter { return "first letters" }
-        if !repseudo(mut plan,t,k,d,keys[i],apart) { return if apart { "pseudo-elements, no home" } else { "pseudo-elements, $not" } }
+        if !repseudo(mut plan,t,k,d,s,keys[i],apart) { return if apart { "pseudo-elements, no home" } else { "pseudo-elements, $not" } }
     }
     for i in 0..news.len() {
         if i < keys.len() && news[i] == keys[i] || k.shared.pseudos.contains(news[i]) { continue }
-        if !repseudo(mut plan,t,k,d,news[i],apart) { return if apart { "pseudo-elements, no home" } else { "pseudo-elements, $not" } }
+        if !repseudo(mut plan,t,k,d,s,news[i],apart) { return if apart { "pseudo-elements, no home" } else { "pseudo-elements, $not" } }
     }
     // Now that all is planned.
     if !plan.homes.is_empty() {
@@ -390,10 +390,20 @@ priv fn letter_moves(t:Tree,s:css.Styles,plan:Plan,ix:u32) -> bool {
     false
 }
 
-/// A pseudo-element came, went or makes another box.
-priv fn repseudo(mut plan:Plan,t:Tree,k:Retained,d:dom.Document,key:(u32,css.Pseudo),apart:bool) -> bool {
+/// Does this pseudo-element show in the box around its element, which has none of its own (`display: contents`)?
+priv fn lends(t:Tree,k:Retained,d:dom.Document,s:css.Styles,key:(u32,css.Pseudo)) -> bool {
+    if !(key.1 is .Before | .After) || key.0 >= s.of_node.len() { return false }
+    let id = s.of_node[key.0]
+    if id >= s.pool.len() || !(s.pool[id].display is .Contents) { return false }
     let n = base.NodeId { ix:key.0 }
-    if !d.is_connected(n) || n.ix >= t.of_node.len() || t.of_node[n.ix] == NONE && !plan.broken.contains(n.ix) { return true }
+    !(enclosing(t,d,d.at(n).parent) is .Sealed) && !stays_hidden(d,s,k.shared.style_ids,n)
+}
+
+/// A pseudo-element came, went or makes another box.
+priv fn repseudo(mut plan:Plan,t:Tree,k:Retained,d:dom.Document,s:css.Styles,key:(u32,css.Pseudo),apart:bool) -> bool {
+    let n = base.NodeId { ix:key.0 }
+    if !d.is_connected(n) || n.ix >= t.of_node.len() { return true }
+    if t.of_node[n.ix] == NONE && !plan.broken.contains(n.ix) && !lends(t,k,d,s,key) { return true }
     if !apart { return false }
     if key.1 is .Before | .After && closed(t,k,n) {
         if !plan.homes.contains(n) { plan.homes.push(n) }
