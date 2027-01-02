@@ -89,3 +89,102 @@ test "HTML: observers see no change for equal output markup and track partial op
     verify_page("<select><option>A</option><option>B</option><option>C</option><option>D</option></select>", "const s=doc.body.firstChild,r=doc.createRange(); r.selectNode(s.lastChild); s.length=2; J(r.startOffset,r.endOffset)", "2,2")?
     }
 }
+
+/// Reads the control named `a` from the first form, lets `code` change the page, and checks whether the
+/// form then has the control as `a`, its old name, and as `b`, its new one.
+priv fn verify_past_name(markup: str, code: str, expected: str) needs { jsjit.RunGenerated } fails { std.sys.IoError } {
+    let source = """
+        const w = doc.body, f = doc.querySelector('form'), x = doc.querySelector('[name=a]'), first = f.a === x;
+        x.name = 'b';
+        CODE;
+        J(first, f.a === x, f.b === x)
+        """
+    verify_page(markup, source.replace("CODE", code), expected)?
+}
+
+test "HTML: a form forgets the old name of a control that left it, even when it comes back" {
+    provide { jsjit.RunGenerated.Off } {
+    let form = "<form id=f><p><input name=a></p><i></i></form><div></div>"
+    for code in ["x.remove(); f.append(x)", "f.append(x)", "f.moveBefore(x, null)", "w.lastChild.moveBefore(x, null); f.moveBefore(x, null)",
+        "const p = x.parentNode; p.remove(); f.append(p)", "const p = x.parentNode; f.innerHTML = ''; f.append(p)", "f.textContent = ''; f.append(x)",
+        "f.replaceChildren(); f.append(x)", "const i = doc.createElement('i'); x.replaceWith(i); i.replaceWith(x)",
+        "const r = doc.createRange(); r.selectNodeContents(f); f.append(r.extractContents())"] {
+        verify_past_name(form, code, "true,false,true")?
+    }
+    // An image is no listed control, but its name counts the same.
+    verify_past_name("<form><img name=a></form>", "x.remove(); f.append(x)", "true,false,true")?
+    }
+}
+
+test "HTML: a form keeps the old name of a control that stays its own" {
+    provide { jsjit.RunGenerated.Off } {
+    let form = "<div><form id=f><p><input name=a></p></form></div><div></div>"
+    for code in ["", "f.remove(); w.append(f)", "w.firstChild.textContent = ''; w.append(f)", "w.moveBefore(f, null)", "w.lastChild.remove()",
+        "x.setAttribute('form', 'f')", "f.append(doc.createElement('input'))"] {
+        verify_past_name(form, code, "true,true,true")?
+    }
+    }
+}
+
+test "HTML: form and id attributes that give a control another form end its old name" {
+    provide { jsjit.RunGenerated.Off } {
+    let forms = "<form id=f></form><form id=g></form><input name=a form=f><p></p>"
+    for code in ["x.setAttribute('form', 'g'); x.setAttribute('form', 'f')", "x.removeAttribute('form'); x.setAttribute('form', 'f')", "f.id = 'z'; f.id = 'f'",
+        "f.remove(); w.prepend(f)", "w.moveBefore(f, null)", "x.remove(); w.append(x)",
+        // A form with the same id takes the control over while it comes first.
+        "const n = doc.createElement('form'); n.id = 'f'; w.prepend(n); n.remove()",
+        "const n = doc.createElement('form'), t = doc.createElement('p'); n.id = 'f'; w.prepend(n, t); n.remove()"] {
+        verify_past_name(forms, code, "true,false,true")?
+        // Attribute writes take another way while something observes the page.
+        verify_past_name(forms, "new MutationObserver(() => {}).observe(w, {attributes: true, subtree: true}); $code", "true,false,true")?
+    }
+    verify_past_name(forms, "doc.querySelector('p').id = 'q'; w.append(doc.createElement('form'))", "true,true,true")?
+    // Outside the document the attribute does nothing; in it, it takes the control away.
+    verify_page("<form id=g></form>", """
+        const f = doc.createElement('form');
+        f.innerHTML = '<input name=a form=g>';
+        const x = f.firstChild, first = f.a === x;
+        x.name = 'b';
+        doc.body.append(f);
+        x.removeAttribute('form');
+        J(first, f.a === x, f.b === x)
+        """, "true,false,true")?
+    }
+}
+
+test "HTML: past names follow forms in shadow trees and forms the parser linked across a table" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<div></div>", """
+        const host = doc.body.firstChild, s = host.attachShadow({mode: 'open'});
+        s.innerHTML = '<form><p><input name=a></p></form>';
+        const f = s.firstChild, x = s.querySelector('input'), first = f.a === x;
+        x.name = 'b';
+        host.remove();
+        doc.body.append(host);
+        const kept = f.a === x;
+        f.firstChild.remove();
+        f.append(x);
+        J(first, kept, f.a === x, f.b === x)
+        """, "true,true,false,true")?
+    let table = "<table><form><tr><td><input name=a></td></tr></form></table>"
+    verify_past_name(table, "const t = w.firstChild; t.remove(); w.append(t)", "true,true,true")?
+    for code in ["x.remove(); f.append(x)", "x.parentNode.textContent = ''; f.append(x)"] { verify_past_name(table, code, "true,false,true")? }
+    verify_page(table, "const x = doc.querySelector('input'), had = x.form !== null; x.parentNode.textContent = ''; J(had, x.form === null)", "true,true")?
+    // The form and the table's body are two children of the table, but both are in the one child of the page.
+    for (clear, kept) in [("w.firstChild", "false"), ("w", "true"), ("w.lastChild", "true")] {
+        verify_page("$table<p></p>", "const w = doc.body, x = doc.querySelector('input'), f = x.form; $clear.textContent = ''; J(f !== null, x.form === f)", "true,$kept")?
+    }
+    }
+}
+
+test "HTML: a name's list of images is not the list of controls that take the name" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<form><img name=g><img name=g></form>", """
+        const f = doc.body.firstChild, images = f.g, had = images.length;
+        f.innerHTML = '<input name=g><input name=g>';
+        const controls = f.g, now = J(had, images.length, controls.length, f.elements.namedItem('g') === controls, f.g === controls, images === controls);
+        f.innerHTML = '<img name=g><img name=g>';
+        J(now, f.g === images, images.length, controls.length)
+        """, "2,0,2,true,true,false,true,2,0")?
+    }
+}
