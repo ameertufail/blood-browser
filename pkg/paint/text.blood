@@ -15,6 +15,7 @@ priv struct GlyphKey {
 priv struct Glyphs {
     zones: Map<u32,Zones> = Map.new()
     fitters: Map<u32,fonts.Fitter> = Map.new()
+    spare: Map<GlyphKey,u32> = Map.new()
     index: Map<GlyphKey, u32>
     masks: Vec<raster.Mask>
     bytes: u64
