@@ -52,6 +52,10 @@ pub struct Bfc {
     priv peak: f32 = 0.0
 }
 
+/// What `put_float` changes, to take floats back.
+@derive(Copy)
+pub struct FloatMark { floats: u64, shapes: u64, skip: u64, placed: u32, float_top: f32, low: f32, clear_l: f32, clear_r: f32 }
+
 /// The block container whose children are being placed.
 @derive(Copy)
 pub struct Cont {
@@ -142,6 +146,27 @@ pub fn Bfc.clear_to(f: Bfc, side: css.Clear) -> f32 {
         .Right => f.clear_r
         .Both => fmax(f.clear_l, f.clear_r)
     }
+}
+
+pub fn Bfc.mark(f: Bfc) -> FloatMark {
+    FloatMark { floats: f.floats.len(), shapes: f.shapes.len(), skip: f.skip, placed: f.placed, float_top: f.float_top, low: f.low, clear_l: f.clear_l, clear_r: f.clear_r }
+}
+
+/// Take back the floats put since `m`.
+pub fn Bfc.back_to(mut f: Bfc, m: FloatMark) {
+    f.floats.truncate(m.floats)
+    f.shapes.truncate(m.shapes)
+    f.skip = m.skip
+    f.near.clear()
+    for i in f.skip..f.floats.len() {
+        let x = f.floats[i]
+        if x.y1 > m.float_top { f.near.push(x) }
+    }
+    f.placed = m.placed
+    f.float_top = m.float_top
+    f.low = m.low
+    f.clear_l = m.clear_l
+    f.clear_r = m.clear_r
 }
 
 /// Put the laid-out float `b` between `xl` and `xr`, no higher than `y`.

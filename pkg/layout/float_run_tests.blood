@@ -1,0 +1,127 @@
+namespace layout
+
+priv struct Run { page: Page, link: u32, kids: Vec<u32> }
+
+/// A box of 200 with these floats on its left and then a link of `kids`, with padding at its end.
+/// A float is as wide as it says and 20 high, and stands below the one before. `s` is a box of 20x10, `w` one of
+/// 100x10, `t` one of 90x25, `f` and `g` are floats of 30 and 70, `r` one of 30 on the right, `o` is out of flow.
+priv fn run_beside(floats: [f32], kids: str, white_space: css.WhiteSpace, pad: f32 = 0.0, before: str = "") -> Run {
+    let p = page()
+    let tx = text_style()
+    tx.white_space = white_space
+    p.s.texts.push(move tx)
+    let s = style(.FlowRoot)
+    s.width = px(200.0)
+    let root = add(mut p,0,move s)
+    for w in floats {
+        let x = sized(w,20.0)
+        x.float = .Left
+        x.clear = .Left
+        let _ = add(mut p,root,move x)
+    }
+    if before != "" { let _ = words(mut p,root,before) }
+    let l = style(.Inline)
+    l.text = 1
+    l.padding[1] = .Px(pad)
+    let link = element(mut p,root,"a",move l)
+    let list: Vec<u32> = []
+    let bytes: [u8] = kids
+    for k in bytes {
+        let x = match k {
+            'w' => sized(100.0,10.0)
+            't' => sized(90.0,25.0)
+            'f' | 'r' => sized(30.0,10.0)
+            'g' => sized(70.0,10.0)
+            'o' => sized(5.0,5.0)
+            _ => sized(20.0,10.0)
+        }
+        x.text = 1
+        x.vertical_align = .Top
+        match k {
+            'f' | 'g' => { x.float = .Left }
+            'r' => { x.float = .Right }
+            'o' => { x.position = .Absolute }
+            _ => { x.display = .InlineBlock }
+        }
+        list.push(add(mut p,link,move x))
+    }
+    Run { page: move p, link, kids: move list }
+}
+
+/// Where the kids of a link that doesn't wrap are.
+priv fn places(floats: [f32], kids: str, pad: f32 = 0.0, before: str = "") -> Vec<(f32,f32)> {
+    let r = run_beside(floats,kids,.NoWrap,pad,before)
+    let t = solve(r.page)
+    let out: Vec<(f32,f32)> = []
+    for n in r.kids {
+        let b = rect(t,n)
+        out.push((b.x,b.y))
+    }
+    out
+}
+
+test "boxes that no line break can part go below a float together, as in Chrome" {
+    assert places([120.0],"sw") == [(0.0,20.0),(20.0,20.0)]
+    // They stay where they fit.
+    assert places([120.0],"sss") == [(120.0,0.0),(140.0,0.0),(160.0,0.0)]
+    // Wider than the container too.
+    assert places([120.0],"sww") == [(0.0,20.0),(20.0,20.0),(120.0,20.0)]
+    // Only as far as it takes.
+    assert places([120.0,80.0],"sw") == [(80.0,20.0),(100.0,20.0)]
+    assert places([120.0,90.0],"sw") == [(0.0,40.0),(20.0,40.0)]
+    // What is before a break stays.
+    assert places([120.0],"sw",0.0,"aa ") == [(0.0,20.0),(20.0,20.0)]
+    assert places([120.0],"sow")[2] == (20.0f32,20.0f32)
+}
+
+test "the padding after boxes that no line break can part counts beside a float" {
+    assert places([120.0],"ss",50.0) == [(0.0,20.0),(20.0,20.0)]
+    assert places([120.0],"ss",40.0) == [(120.0,0.0),(140.0,0.0)]
+}
+
+test "a tall box takes the boxes before it below a float that starts further down" {
+    assert places([50.0,120.0],"st") == [(0.0,40.0),(20.0,40.0)]
+    assert places([50.0,80.0],"st") == [(80.0,0.0),(100.0,0.0)]
+}
+
+test "floats among boxes that go below a float go with them" {
+    assert places([120.0],"sfw") == [(30.0,20.0),(0.0,20.0),(50.0,20.0)]
+    assert places([120.0],"sgw") == [(70.0,20.0),(0.0,20.0),(90.0,20.0)]
+    assert places([120.0],"sfgw") == [(100.0,20.0),(0.0,20.0),(30.0,20.0),(120.0,20.0)]
+    assert places([120.0],"srw") == [(0.0,20.0),(170.0,20.0),(20.0,20.0)]
+    assert places([120.0,100.0],"sfw") == [(30.0,40.0),(0.0,40.0),(50.0,40.0)]
+    // One at the start has its place before the line has, and one on the line doesn't move it.
+    assert places([120.0],"fsw") == [(120.0,0.0),(0.0,20.0),(20.0,20.0)]
+    assert places([120.0],"sfs") == [(150.0,0.0),(120.0,0.0),(170.0,0.0)]
+    assert places([],"sgww") == [(70.0,0.0),(0.0,0.0),(90.0,0.0),(190.0,0.0)]
+}
+
+/// Top and left of the first line of a word that is partly bold, and how many lines there are.
+priv fn bold_word(wrap: css.OverflowWrap) -> (f32,f32,u64) {
+    let r = run_beside([120.0],"",.Normal)
+    let link = r.link
+    r.page.s.texts[1].overflow_wrap = wrap
+    let _ = words(mut r.page,link,"unbreak")
+    let b = style(.Inline)
+    b.text = 1
+    let bold = element(mut r.page,link,"b",move b)
+    let _ = words(mut r.page,bold,"ableword")
+    let t = solve(r.page)
+    (t.lines[0].y,t.lines[0].x,t.lines.len())
+}
+
+test "a word of several inline boxes goes below a float, unless it may break anywhere" {
+    assert bold_word(.Normal) == (20.0f32,0.0f32,1u64)
+    for x in [css.OverflowWrap.BreakWord,css.OverflowWrap.Anywhere] { assert bold_word(x) == (0.0f32,120.0f32,2u64) }
+}
+
+test "a balanced line with cloned edges keeps content that only fits the whole width" {
+    let r = run_beside([],"sw",.Normal,45.0)
+    r.page.s.texts[0].balance = true
+    let at = r.page.s.of_node[r.link]
+    r.page.s.pool[at].decoration_clone = true
+    r.page.s.pool[at].padding[3] = .Px(45.0)
+    let t = solve(r.page)
+    let b = rect(t,r.kids[1])
+    assert t.lines.len() == 2 && b.x == 45.0 && b.y == 20.0
+}
