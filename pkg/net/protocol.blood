@@ -164,7 +164,14 @@ pub struct PeerInfo {
 }
 
 /// Only for the traffic observer; never part of a Fetch response.
-pub struct WireHeaders { pub peer: Vec<PeerInfo> = [], pub revalidated: bool = false, pub sent: Vec<Header>, pub received: Vec<Header> }
+pub struct WireHeaders {
+    pub peer: Vec<PeerInfo> = []
+    pub revalidated: bool = false
+    pub sent: Vec<Header>
+    pub received: Vec<Header>
+    /// The `Set-Cookie` lines among `received` that the jar didn't take.
+    pub refused: Vec<RefusedCookie> = []
+}
 
 /// Optional, anonymous network clock. Only populated for loader tracing.
 /// All timestamps are monotonic ns; connection phases may predate a job.
@@ -351,6 +358,15 @@ pub struct Cookie {
     pub created: i64 = 0
     /// Pending mutations only: the batch contains a value transition even if the final value matches.
     pub changed_value: bool = false
+}
+
+/// A `Set-Cookie` line that stored nothing.
+pub struct RefusedCookie {
+    /// Why, in the words of DevTools' `SetCookieBlockedReason`.
+    pub reasons: Vec<str>
+    pub line: str
+    /// What the line says, when it could be read and may be set at all.
+    pub cookie: Option<Cookie> = .None
 }
 
 pub struct Proxy {

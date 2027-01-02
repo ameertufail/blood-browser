@@ -65,6 +65,8 @@ priv struct Job {
     sent: Vec<net.Header> = []
     validation_protocol: str = ""
     validation_headers: Vec<Header> = []
+    /// For an inspector: the `Set-Cookie` lines of this answer that the jar didn't take.
+    refused: Vec<RefusedCookie> = []
     keep: Vec<CacheKeep> = []
 }
 
@@ -483,11 +485,11 @@ priv fn Io.command(mut io: Io, move c: net.Cmd)
         }
         .PutCookies(lines) => {
             for i in 0..lines.len() {
-                if (try std.url.parse(lines[i].0)).ok() is .Some(u) { io.set_cookie(u, lines[i].1, CookieFrom.Http, .Same, true, io.unix) }
+                if (try std.url.parse(lines[i].0)).ok() is .Some(u) { let _ = io.set_cookie(u, lines[i].1, CookieFrom.Http, .Same, true, io.unix) }
             }
         }
         .ResponseCookies { url, lines, rel, nav, top, ancestor } => {
-            for line in lines { io.set_cookie(url, line, .Http, rel, nav, io.unix, top, ancestor) }
+            for line in lines { let _ = io.set_cookie(url, line, .Http, rel, nav, io.unix, top, ancestor) }
         }
         .RestoreHttp(text) => restore_http(mut io.cache, text)
         .SnapshotHttp(id) => {
