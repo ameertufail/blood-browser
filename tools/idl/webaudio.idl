@@ -1,4 +1,4 @@
-// Minimal deterministic offline PCM rendering. Real-time audio remains unsupported.
+// Minimal deterministic offline rendering: buffers, oscillators and gains. Real-time audio remains unsupported.
 [Exposed=Window]
 interface AudioBuffer {
   readonly attribute float sampleRate;
@@ -9,14 +9,65 @@ interface AudioBuffer {
   undefined copyToChannel(Float32Array source, long channelNumber, optional long startInChannel = 0);
 };
 
+// A value that stays as it is set: no automation methods.
 [Exposed=Window]
-interface AudioDestinationNode {};
+interface AudioParam {
+  attribute float value;
+  readonly attribute float defaultValue;
+  readonly attribute float minValue;
+  readonly attribute float maxValue;
+};
 
 [Exposed=Window]
-interface AudioBufferSourceNode {
+interface AudioNode {
+  AudioNode connect(AudioNode destinationNode, optional unsigned long output = 0, optional unsigned long input = 0);
+  undefined disconnect();
+  undefined disconnect(unsigned long output);
+  undefined disconnect(AudioNode destinationNode, optional unsigned long output, optional unsigned long input);
+  readonly attribute OfflineAudioContext context;
+  readonly attribute unsigned long numberOfInputs;
+  readonly attribute unsigned long numberOfOutputs;
+};
+
+[Exposed=Window]
+interface AudioDestinationNode : AudioNode {};
+
+[Exposed=Window]
+interface AudioScheduledSourceNode : AudioNode {
+  undefined start(optional double when = 0);
+  undefined stop(optional double when = 0);
+};
+
+[Exposed=Window]
+interface AudioBufferSourceNode : AudioScheduledSourceNode {
   attribute AudioBuffer? buffer;
-  AudioDestinationNode connect(AudioDestinationNode destination);
   undefined start(optional double when = 0, optional double offset = 0, optional double duration);
+};
+
+dictionary GainOptions {
+  float gain = 1.0;
+};
+
+[Exposed=Window]
+interface GainNode : AudioNode {
+  constructor(OfflineAudioContext context, optional GainOptions options = {});
+  readonly attribute AudioParam gain;
+};
+
+enum OscillatorType { "sine", "square", "sawtooth", "triangle", "custom" };
+
+dictionary OscillatorOptions {
+  OscillatorType type = "sine";
+  float frequency = 440;
+  float detune = 0;
+};
+
+[Exposed=Window]
+interface OscillatorNode : AudioScheduledSourceNode {
+  constructor(OfflineAudioContext context, optional OscillatorOptions options = {});
+  attribute OscillatorType type;
+  readonly attribute AudioParam frequency;
+  readonly attribute AudioParam detune;
 };
 
 [Exposed=Window]
@@ -27,5 +78,7 @@ interface OfflineAudioContext {
   readonly attribute float sampleRate;
   AudioBuffer createBuffer(long numberOfChannels, long length, float sampleRate);
   AudioBufferSourceNode createBufferSource();
+  GainNode createGain();
+  OscillatorNode createOscillator();
   Promise<AudioBuffer> startRendering();
 };
