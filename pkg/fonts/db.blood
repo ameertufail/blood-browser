@@ -486,6 +486,13 @@ pub fn FontDb.outline(mut db: FontDb, f: FaceId, glyph: u32) -> raster.Path {
     p
 }
 
+/// Is the glyph known to have no outline, without reading one? Only TrueType fonts tell.
+pub fn FontDb.blank(mut db: FontDb, f: FaceId, glyph: u32) -> bool {
+    if !db_ready(mut db, f) { return true }
+    let face = db.faces[f.ix.to_u64()]
+    has(face.font.tabs.glyf) && glyf_at(db.files[face.file.to_u64()].data, face.font, glyph).len < 10
+}
+
 /// The same fitted to whole pixels at `size` by a CFF font's own hints. `.None` for other fonts.
 pub fn FontDb.fitted_outline(mut db: FontDb, f: FaceId, glyph: u32, size: f32) -> Option<raster.Path> {
     if !db_ready(mut db, f) { return .None }

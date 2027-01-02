@@ -15,6 +15,8 @@ priv struct GlyphKey {
 priv struct Glyphs {
     zones: Map<u32,Zones> = Map.new()
     fitters: Map<u32,fonts.Fitter> = Map.new()
+    /// Fitted outlines, before synthetic bold. One serves every offset and text colour.
+    outlines: Map<GlyphKey,raster.Path> = Map.new()
     index: Map<GlyphKey, u32>
     masks: Vec<raster.Mask>
     bytes: u64
@@ -230,27 +232,45 @@ priv fn draw_run(mut p: Painter, mut db: fonts.FontDb, run: fonts.Run, x: f32, y
     }
 }
 
+/// The outline of a glyph in ems, fitted for text of `size` device pixels.
+priv fn text_outline(mut gs: Glyphs, mut db: fonts.FontDb, face: fonts.FaceId, glyph: u32, size: f32, slanted: bool) -> raster.Path {
+    // Slanted synthetic outlines are transformed before rasterization,
+    // without the axis-aligned hinter. Real italic faces still get fitted.
+    if slanted || size > 100.0 { return db.outline(face,glyph) }
+    let key = GlyphKey { face: face.ix,glyph,size: std.f32.to_bits(size),how: 0 }
+    if gs.outlines.get_view(key) is .Some(q) { return q.to_owned() }
+    // A space needs no zones.
+    if db.blank(face,glyph) { return raster.Path.new() }
+    if !gs.zones.contains(face.ix) { gs.zones.insert(face.ix,read_zones(mut db,face)) }
+    let z = gs.zones.lookup(face.ix) ?? Zones.default()
+    if z.unhinted_small && size <= 18.0 { return db.outline(face,glyph) }
+    let q = fit_outline(mut gs,mut db,face,glyph,size,z)
+    gs.bytes += q.pts.len() * 8 + q.verbs.len() + 64
+    gs.outlines.insert(key,q.clone())
+    q
+}
+
+/// Fit by the font's own hints, else by its script's zones, else to the pixel grid.
+priv fn fit_outline(mut gs: Glyphs, mut db: fonts.FontDb, face: fonts.FaceId, glyph: u32, size: f32, z: Zones) -> raster.Path {
+    if db.fitted_outline(face,glyph,size) is .Some(fitted) { return move fitted }
+    let fitter = gs.fitters.remove(face.ix) ?? fonts.new_fitter()
+    let fitted = db.autofit(face,mut fitter,glyph,size)
+    gs.fitters.insert(face.ix,move fitter)
+    if move fitted is .Some(q) { return move q }
+    let q = db.outline(face,glyph)
+    grid_fit(mut q,z,size)
+    q
+}
+
 @cold
 priv fn add_glyph(mut gs: Glyphs, mut db: fonts.FontDb, key: GlyphKey, run: fonts.Run, size: f32, sub: u32, level: u32) -> u32 {
     if gs.bytes > GLYPH_BYTES {
         gs.index = Map.new()
         gs.masks.clear()
+        gs.outlines = Map.new()
         gs.bytes = 0
     }
-    let q = db.outline(run.face,key.glyph)
-    // Slanted synthetic outlines are transformed before rasterization,
-    // without the axis-aligned hinter. Real italic faces still get fitted.
-    if !run.synth_italic && !q.pts.is_empty() && size <= 100.0 {
-        if !gs.zones.contains(run.face.ix) { gs.zones.insert(run.face.ix,read_zones(mut db,run.face)) }
-        if gs.zones.get_view(run.face.ix) is .Some(z) {
-            if z.unhinted_small && size <= 18.0 {} else if db.fitted_outline(run.face,key.glyph,size) is .Some(fitted) { q = move fitted }
-            else {
-                let fitter = gs.fitters.remove(run.face.ix) ?? fonts.new_fitter()
-                if db.autofit(run.face,mut fitter,key.glyph,size) is .Some(fitted) { q = move fitted } else { grid_fit(mut q,z,size) }
-                gs.fitters.insert(run.face.ix,move fitter)
-            }
-        }
-    }
+    let q = text_outline(mut gs,mut db,run.face,key.glyph,size,run.synth_italic)
     if run.synth_bold { synthetic_weight(mut q,size) }
     if size > 0.0 && key.how & 128 == 0 { sample_outline(mut q,size) }
     let m = base.Affine { a: size, b: 0.0, c: if run.synth_italic { size * SLANT } else { 0.0 }, d: 0.0 - size, e: sub.to_f32() / 4.0, f: 0.0 }
