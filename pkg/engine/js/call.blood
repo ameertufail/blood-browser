@@ -366,9 +366,18 @@ pub fn Runtime.out_of_stack(rt: Runtime) -> bool needs { jsjit.RunGenerated } {
     !rt.recursion_guard || (jsjit.RunGenerated.stack_left() ?? 0) < STACK_RESERVE
 }
 
+/// A smaller thread stack can run short before the optimized native limit.
+/// Keep the original count fallback when the platform cannot report bounds.
+pub fn Runtime.short_stack(rt: Runtime) -> bool needs { jsjit.RunGenerated } {
+    rt.recursion_guard && rt.depth >= 92 && (jsjit.RunGenerated.stack_left() ?? STACK_RESERVE) < 2_097_152
+}
+
 /// Whether one more run of a native, or of a script inside one, could be too much for the machine's stack.
 pub fn Runtime.too_deep(rt: Runtime) -> bool needs { jsjit.RunGenerated } {
-    (rt.depth >= rt.max_depth || (rt.recursion_guard && rt.depth >= rt.native_limit)) && rt.out_of_stack()
+    if rt.depth >= rt.max_depth || (rt.recursion_guard && rt.depth >= rt.native_limit) {
+        return rt.out_of_stack()
+    }
+    rt.short_stack()
 }
 
 /// Whether a plain call of script function `f` needs nothing but a window and a frame: it is compiled, of the

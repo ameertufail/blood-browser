@@ -1859,45 +1859,51 @@ int32_t bb_kernel_run(void *p, uint64_t *data, size_t size, uint32_t n, uint32_t
 void bb_kernel_free(void *p) { }
 #endif
 
-// How much of its stack the calling thread has left, or 0 when the system doesn't say.
+// Only count space inside this thread's downward-growing stack. Unknown
+// bounds, including execution on a different stack, never grant extra depth.
+struct stack_bounds { uintptr_t low, high; };
 #if defined(_WIN32)
 __declspec(dllimport) void __stdcall GetCurrentThreadStackLimits(unsigned long long *low, unsigned long long *high);
-static uintptr_t stack_low(void) {
+static struct stack_bounds thread_stack(void) {
     unsigned long long low = 0, high = 0;
     GetCurrentThreadStackLimits(&low, &high);
-    return (uintptr_t)low;
+    return (struct stack_bounds){low, high};
 }
 #elif defined(__APPLE__)
 #include <pthread.h>
-static uintptr_t stack_low(void) {
+static struct stack_bounds thread_stack(void) {
     pthread_t self = pthread_self();
-    return (uintptr_t)pthread_get_stackaddr_np(self) - pthread_get_stacksize_np(self);
+    uintptr_t high = (uintptr_t)pthread_get_stackaddr_np(self);
+    size_t size = pthread_get_stacksize_np(self);
+    return (struct stack_bounds){size < high ? high - size : 0, high};
 }
 #elif defined(__linux__)
 #include <pthread.h>
-extern int pthread_getattr_np(pthread_t, pthread_attr_t *); // The header wants _GNU_SOURCE for it.
-// The first thread's stack grows on demand up to `ulimit -s`. The kernel keeps at least 128 MB of addresses free for
-// that, so of a larger or unlimited stack only 64 MB count. glibc reads /proc/self/maps for it, hence once a thread.
-enum { MOST_STACK = 64 << 20 };
-static _Thread_local uintptr_t known_low;
-static uintptr_t stack_low(void) {
-    if (known_low) return known_low;
+extern int pthread_getattr_np(pthread_t, pthread_attr_t *); // Header requires _GNU_SOURCE.
+static struct stack_bounds thread_stack(void) {
+    // glibc consults /proc/self/maps for the initial thread. Cache per thread.
+    static _Thread_local struct stack_bounds bounds;
+    if (bounds.high) return bounds;
     pthread_attr_t attr;
-    void *low = NULL;
+    void *base = NULL;
     size_t size = 0;
-    if (pthread_getattr_np(pthread_self(), &attr) != 0) return 0;
-    if (pthread_attr_getstack(&attr, &low, &size) != 0) { low = NULL; size = 0; }
+    if (pthread_getattr_np(pthread_self(), &attr)) return bounds;
+    int error = pthread_attr_getstack(&attr, &base, &size);
     pthread_attr_destroy(&attr);
-    if (!low) return 0;
-    known_low = (uintptr_t)low;
-    if (size > MOST_STACK) known_low += size - MOST_STACK;
-    return known_low;
+    if (error || !base || !size || size > UINTPTR_MAX - (uintptr_t)base) return bounds;
+    bounds.high = (uintptr_t)base + size;
+    bounds.low = (uintptr_t)base;
+    return bounds;
 }
 #else
-static uintptr_t stack_low(void) { return 0; }
+static struct stack_bounds thread_stack(void) { return (struct stack_bounds){0, 0}; }
 #endif
 
 uint64_t bb_stack_left(void) {
-    uintptr_t low = stack_low(), here = (uintptr_t)__builtin_frame_address(0);
-    return low && here > low ? here - low : 0;
+    struct stack_bounds b = thread_stack();
+    uintptr_t here = (uintptr_t)__builtin_frame_address(0);
+    if (!b.low || here <= b.low || here >= b.high) return 0;
+    // Never count more than the first 64 MiB, even with unlimited rlimit.
+    if (b.high - b.low > (64u << 20)) b.low = b.high - (64u << 20);
+    return here > b.low ? here - b.low : 0;
 }

@@ -209,7 +209,7 @@ pub linear struct Runtime {
     /// Page realms raise a catchable RangeError before the VM runs
     /// out of stack. Reserve headroom for handlers.
     pub recursion_guard: bool = false
-    /// Up to here `depth` is safe without a look at the stack; from here on `out_of_stack` decides. An unoptimized
+    /// At this depth further runs require confirmed headroom (see `out_of_stack`). An unoptimized
     /// build has room for little more than this; an optimized one takes up to 7 kB of the stack a level
     /// (tests/robust/README.md), so the program raises it: `web.PageOptions.native_depth`.
     /// The baseline tier also checks remaining native stack space at interpreter entry.
