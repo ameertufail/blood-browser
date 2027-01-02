@@ -116,7 +116,7 @@ export async function depth(bin, check, { stack = 6144 } = {}) {
     check(`depth: ${name}`, alive && got.length > 0 && !bad.length, bad.join('; ') + (alive ? '' : ` the process ended ${JSON.stringify(end)}`) + (bad.length || !alive ? ' ' + log.slice(-300) : ''));
   };
   await Promise.all([
-    (async () => { const r = await finish(sized(8192, ['eval', '--html', '<p>', '--script', LEVELS])); let got = r.out.trim(); try { got = JSON.parse(got); } catch {} check('depth: 500 levels on the usual stack', got === '', `${got.slice(0, 400)} exit ${r.code} ${r.sig ?? ''} ${r.err.slice(-300)}`); })(),
+    (async () => { const r = await finish(sized(8192, ['eval', '--html', '<p>', '--script', LEVELS])); const got = r.out.trim(); check('depth: 500 levels on the usual stack', r.code === 0 && got === '""', `${got.slice(0, 400)} exit ${r.code} ${r.sig ?? ''} ${r.err.slice(-300)}`); })(),
     (async () => { const r = await once('eval', `${base}/deep`, '--script', EXPRESSION); let got = r.out.trim(); try { got = JSON.parse(got); } catch {} check('depth: command line', got === want, `${got.slice(0, 400)} exit ${r.code} ${r.sig ?? ''} ${r.err.slice(-300)}`); })(),
     (async () => { const file = path.join(os.tmpdir(), `depth-${process.pid}.png`), r = await once('screenshot', `${base}/deep`, '-o', file); const size = fs.existsSync(file) ? fs.statSync(file).size : 0; fs.rmSync(file, { force: true }); check('depth: a picture', r.code === 0 && size > 0, `exit ${r.code} ${r.sig ?? ''} ${r.err.slice(-300)}`); })(),
     mode('serve', ['serve', '--host', '127.0.0.1', '--allow-private-networks'], async (at) => {
