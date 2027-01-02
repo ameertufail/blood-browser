@@ -16,6 +16,26 @@ priv fn selection(rt: js.Runtime, n: base.NodeId) -> (u32, u32, str) {
     (std.num.min(len, f.start), std.num.min(len, f.end), f.direction.clone())
 }
 
+/// Put the cursor at `at`, with nothing selected.
+priv fn place_cursor(mut h: Host, i: u32, at: u32) {
+    h.html_api.data[i].start = at
+    h.html_api.data[i].end = at
+    h.html_api.data[i].direction = "none"
+}
+
+/// Text node `n` came into `parent`, went from it or has other text. The value of a clean `<textarea>` changed with
+/// it, and its selection can't reach past the new end, also not later when the text is longer again.
+priv fn textarea_text_changed(mut h: Host, parent: base.NodeId, n: base.NodeId, wrote: bool = false) -> bool {
+    if !h.doc.is_element(parent, base.atom.TEXTAREA) || !(h.doc.at(n).kind is .Text | .CData) || (!wrote && h.doc.at(n).text == "") { return false }
+    let .Some(i) = h.html_api.fields.lookup(html_key(h, parent)) else { return true }
+    if h.html_api.data[i].dirty || (h.html_api.data[i].end == 0 && h.html_api.data[i].direction == "none") { return true }
+    let len = html_units(textarea_value(h, parent))
+    h.html_api.data[i].start = std.num.min(len, h.html_api.data[i].start)
+    h.html_api.data[i].end = std.num.min(len, h.html_api.data[i].end)
+    h.html_api.data[i].direction = "none"
+    true
+}
+
 priv fn select_range(mut rt: js.Runtime, n: base.NodeId, start: u32, end: u32, dir: str) needs { jsjit.RunGenerated } fails { js.Throw } {
     if !text_control(rt.host.doc, n) { let why = "The input element's type ('${input_type(rt.host.doc, n)}') does not support selection."; fail dom_error(mut rt, "InvalidStateError", why) }
     let i = field_ix(mut rt.host, n)
