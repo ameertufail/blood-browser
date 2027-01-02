@@ -1,0 +1,109 @@
+/// HTML in the `<foreignObject>` of an inline `<svg>`. The page's box tree ends at the `<svg>`, so its contents are laid
+/// out by themselves when a script asks where they are, as painting does to draw them.
+namespace web
+
+/// `<svg>` and `<foreignObject>` in one another deeper than this have no geometry.
+priv const MAX_FOREIGN_DEPTH: u32 = 8
+
+/// The boxes last made for a `<foreignObject>`, and what they were made from. A page reads many elements in a row.
+priv struct ForeignBoxes {
+    /// One or none. The page's own while those inside are in its place.
+    tree: Vec<layout.Tree> = []
+    reads: InlineReads = InlineReads {}
+    node: u32 = layout.NONE
+    version: u64 = 0
+    pass: u64 = 0
+    solves: u64 = 0
+    fonts: u64 = 0
+}
+
+/// Put the boxes of the `<foreignObject>` around `n` in place of the page's, and tell how to get from what `box_matrix`
+/// gives for them to the viewport. `None`, with the page's still there, when `n` has no box inside. Until
+/// `leave_foreign` nothing may ask for layout.
+priv fn enter_foreign(mut h: Host, n: base.NodeId, depth: u32 = 0) -> Option<base.Affine> {
+    if depth >= MAX_FOREIGN_DEPTH || n.is_none() || n.ix >= h.doc.nodes.len() { return .None }
+    // Of SVG's own elements only an outer `<svg>` is a box.
+    if h.doc.at(n).ns is .Svg && h.doc.at(n).name != base.atom.SVG { return .None }
+    let at = shown_parent(h, n)
+    while at.is_some() && !is_foreign_object(h.doc, at) { at = shown_parent(h, at) }
+    if at.is_none() { return .None }
+    let top = svg_top(h.doc, at, false)
+    if top.is_none() { return .None }
+    let (area, outer) = svg_area(mut h, top, depth)?
+    let (size, inner) = paint.svg_foreign(h.doc, h.view.styles, top, at, area)?
+    let good = !h.view.foreign.tree.is_empty() && h.view.foreign.tree[0].viewport == size && h.view.foreign.node == at.ix &&
+        h.view.foreign.version == h.doc.version && h.view.foreign.pass == h.view.style_pass && h.view.foreign.solves == h.view.solves && h.view.foreign.fonts == h.db.version
+    if !good { solve_foreign(mut h, at, size) }
+    if n.ix >= h.view.foreign.tree[0].of_node.len() || h.view.foreign.tree[0].of_node[n.ix] == layout.NONE { return .None }
+    swap_foreign(mut h)
+    // The boxes inside don't scroll with the page: the `<svg>` does.
+    .Some(outer.mul(inner).mul(moved(h.view.scroll.x, h.view.scroll.y)))
+}
+
+/// Only after `enter_foreign` gave a matrix.
+priv fn leave_foreign(mut h: Host) { swap_foreign(mut h) }
+
+priv fn swap_foreign(mut h: Host) {
+    std.mem.swap(mut h.view.tree, mut h.view.foreign.tree[0])
+    std.mem.swap(mut h.view.inline_reads, mut h.view.foreign.reads)
+}
+
+priv fn solve_foreign(mut h: Host, n: base.NodeId, size: base.Size) {
+    let sizes = natural_sizes(h)
+    let opts = layout_options(h)
+    opts.viewport = size
+    opts.retain = false
+    opts.cache_prefix = false
+    let tree = layout.run_inside(h.doc, n, h.view.styles, mut h.db, sizes, opts)
+    for _ in 0..4 {
+        if !h.load_missing_fonts() { break }
+        tree = layout.run_inside(h.doc, n, h.view.styles, mut h.db, sizes, opts)
+    }
+    // As for the page's tree: its viewport has the initial style.
+    if !tree.boxes.is_empty() && tree.boxes[0].style == layout.NONE && !h.view.styles.pool.is_empty() { tree.boxes[0].style = 0 }
+    h.view.foreign = ForeignBoxes { tree: [move tree], node: n.ix, version: h.doc.version, pass: h.view.style_pass, solves: h.view.solves, fonts: h.db.version }
+}
+
+priv fn is_foreign_object(d: dom.Document, n: base.NodeId) -> bool { d.at(n).ns is .Svg && d.at(n).name == base.atom.FOREIGN_OBJECT }
+
+/// The content box of `<svg>` element `top`, and how to get from its border box to the viewport.
+priv fn svg_area(mut h: Host, top: base.NodeId, depth: u32 = 0) -> Option<(base.Rect, base.Affine)> {
+    let b = fresh_box(mut h, top)
+    if b != layout.NONE { return .Some((content_area(h, b), box_matrix(h, b, layout.NONE))) }
+    let m = enter_foreign(mut h, top, depth + 1)?
+    let inside = h.view.tree.of_node[top.ix]
+    let place = (content_area(h, inside), m.mul(box_matrix(h, inside, layout.NONE)))
+    leave_foreign(mut h)
+    .Some(place)
+}
+
+priv fn content_area(h: Host, b: u32) -> base.Rect {
+    let x: view layout.LBox = h.view.tree.boxes[b]
+    base.Rect { x: x.border.l + x.padding.l, y: x.border.t + x.padding.t, w: x.w - x.border.l - x.border.r - x.padding.l - x.padding.r, h: x.h - x.border.t - x.border.b - x.padding.t - x.padding.b }
+}
+
+/// `box_rects` of a node in a `<foreignObject>`, none for any other.
+priv fn foreign_rects(mut h: Host, n: base.NodeId) -> Vec<base.Rect> {
+    let .Some(m) = enter_foreign(mut h, n) else { return [] }
+    let rects = box_rects(h, h.view.tree.of_node[n.ix])
+    for r in mut rects { r = map_bounds(m, r) }
+    leave_foreign(mut h)
+    rects
+}
+
+priv fn foreign_text_rects(mut h: Host, n: base.NodeId, from: u32, to: u32) -> Vec<base.Rect> {
+    let .Some(m) = enter_foreign(mut h, n) else { return [] }
+    let rects = box_text_rects(h, n, h.view.tree.of_node[n.ix], from, to)
+    for r in mut rects { r = map_bounds(m, r) }
+    leave_foreign(mut h)
+    rects
+}
+
+/// The `offset*`, `client*` and `scroll*` sizes of a node in a `<foreignObject>`, 0 for any other.
+priv fn foreign_sizes(mut h: Host, n: base.NodeId) -> [(i32, i32); 3] {
+    if enter_foreign(mut h, n).is_none() { return [(0, 0), (0, 0), (0, 0)] }
+    let b = h.view.tree.of_node[n.ix]
+    let sizes = [box_offset_size(h, n, b), box_client_size(h, n, b), box_scroll_size(h, n, b)]
+    leave_foreign(mut h)
+    sizes
+}

@@ -99,6 +99,8 @@ priv fn frag_rects(h: Host, b: u32, owner: u32) -> Vec<base.Rect> {
 pub fn client_rects(mut h: Host, n: base.NodeId) -> Vec<base.Rect> {
     let b = geometry_box(mut h,n,"rects")
     if b == layout.NONE {
+        let rects = foreign_rects(mut h, n)
+        if !rects.is_empty() { return rects }
         // `display: contents` has none, and neither does what isn't shown.
         return match inside_rect(mut h, n) { .Some(r) => [r], .None => [] }
     }
@@ -297,7 +299,10 @@ pub fn HTMLElement_offset_top(mut rt: js.Runtime, this: base.NodeId) -> i32 { wh
 /// Border box size without transforms, rounded as `offsetWidth` is.
 priv fn offset_size(mut h: Host, n: base.NodeId) -> (i32, i32) {
     let b = geometry_box(mut h,n,"offset size")
-    if b == layout.NONE { return (0, 0) }
+    if b == layout.NONE { return foreign_sizes(mut h, n)[0] }
+    box_offset_size(h, n, b)
+}
+priv fn box_offset_size(h: Host, n: base.NodeId, b: u32) -> (i32, i32) {
     let z = local_zoom(h,n)
     if h.view.tree.boxes[b].kind is .Inline | .Text | .Break {
         let r = bounds_of(frag_rects(h, b, line_owner(h, b)))
@@ -393,23 +398,25 @@ pub fn root_element(d: dom.Document) -> base.NodeId {
 pub fn Document_scrolling_element(mut rt: js.Runtime, this: base.NodeId) -> base.NodeId { scrolling_element(rt.host) }
 
 priv fn has_padding_box(h: Host, b: u32) -> bool { b != layout.NONE && !(h.view.tree.boxes[b].kind is .Inline | .Text | .Break) }
+priv fn box_client_size(h: Host, n: base.NodeId, b: u32) -> (i32, i32) {
+    if !has_padding_box(h, b) { return (0, 0) }
+    let x: view layout.LBox = h.view.tree.boxes[b]
+    let z = local_zoom(h,n)
+    (whole((x.client_width())/z), whole((x.h - x.border.t - x.border.b)/z))
+}
 pub fn Element_client_width(mut rt: js.Runtime, this: base.NodeId) -> i32 {
     let viewport = this == scrolling_element(rt.host)
     if viewport && rt.host.o.layout_mode is .Demand | .Batch { sync_frame_viewport(mut rt.host); return whole(rt.host.view.size.w) }
     let b = geometry_box(mut rt.host,this,if viewport { "viewport" } else { "client size" })
     if viewport { return whole(rt.host.view.size.w) }
-    if !has_padding_box(rt.host, b) { return 0 }
-    let x: view layout.LBox = rt.host.view.tree.boxes[b]
-    whole((x.client_width())/local_zoom(rt.host,this))
+    if b == layout.NONE { foreign_sizes(mut rt.host, this)[1].0 } else { box_client_size(rt.host, this, b).0 }
 }
 pub fn Element_client_height(mut rt: js.Runtime, this: base.NodeId) -> i32 {
     let viewport = this == scrolling_element(rt.host)
     if viewport && rt.host.o.layout_mode is .Demand | .Batch { sync_frame_viewport(mut rt.host); return whole(rt.host.view.size.h) }
     let b = geometry_box(mut rt.host,this,if viewport { "viewport" } else { "client size" })
     if viewport { return whole(rt.host.view.size.h) }
-    if !has_padding_box(rt.host, b) { return 0 }
-    let x: view layout.LBox = rt.host.view.tree.boxes[b]
-    whole((x.h - x.border.t - x.border.b)/local_zoom(rt.host,this))
+    if b == layout.NONE { foreign_sizes(mut rt.host, this)[1].1 } else { box_client_size(rt.host, this, b).1 }
 }
 pub fn Element_client_left(mut rt: js.Runtime, this: base.NodeId) -> i32 {
     let b = fresh_box(mut rt.host, this)

@@ -193,6 +193,9 @@ priv fn scroll_size(mut h: Host, n: base.NodeId) -> (i32, i32) {
         let (all, _) = size_of(h, .Viewport)
         return (whole(all.w), whole(all.h))
     }
+    if b == layout.NONE { foreign_sizes(mut h, n)[2] } else { box_scroll_size(h, n, b) }
+}
+priv fn box_scroll_size(h: Host, n: base.NodeId, b: u32) -> (i32, i32) {
     if !has_padding_box(h, b) { return (0, 0) }
     let x: view layout.LBox = h.view.tree.boxes[b]
     let z = local_zoom(h,n)
