@@ -283,6 +283,7 @@ priv fn take_out(mut rt: js.Runtime, n: base.NodeId, record: bool, known: u32 = 
 priv fn blur_replaced_children(mut rt: js.Runtime, parent: base.NodeId) -> bool needs { jsjit.RunGenerated } {
     let focused = retarget_node(rt.host.doc, input_focused(rt.host), parent)
     if focused.is_none() || focused == parent || !rt.host.doc.is_inclusive_ancestor(parent, focused) { return false }
+    let _ = take_composition(mut rt)
     input_focus(mut rt, base.NO_NODE)
     true
 }

@@ -1,0 +1,324 @@
+/// Text that an input method is still working on. It is in the page, and its events say so, but it isn't
+/// settled until it is committed or taken back. The order of events is Chrome's.
+namespace web
+
+/// A composition on its way out of `InputState` or into it, where its parts are the `composing` fields.
+priv struct Composition {
+    node: base.NodeId = base.NO_NODE
+    now: Snap = Snap {}
+    start: str = ""
+    edited: base.NodeId = base.NO_NODE
+}
+
+/// Forget the composition, without a word to the page.
+priv fn take_composition(mut rt: js.Runtime) -> Composition {
+    if rt.host.events.input.composing_range.is_some() {
+        let r = rt.host.events.input.composing_root
+        rt.unroot(r)
+        rt.host.events.input.composing_range = NO_HANDLE
+    }
+    Composition {
+        node: std.mem.replace(mut rt.host.events.input.composing, base.NO_NODE)
+        now: std.mem.replace(mut rt.host.events.input.composing_now, Snap {})
+        start: std.mem.replace(mut rt.host.events.input.composing_start, "")
+        edited: std.mem.replace(mut rt.host.events.input.composing_edited, base.NO_NODE)
+    }
+}
+
+priv fn keep_composition(mut rt: js.Runtime, move c: Composition) {
+    rt.host.events.input.composing = c.node
+    rt.host.events.input.composing_now = c.now
+    rt.host.events.input.composing_start = c.start
+    rt.host.events.input.composing_edited = c.edited
+}
+
+/// Where the composition is. None when there is none, or when the page took its place away.
+priv fn composed(rt: js.Runtime) -> Option<(Bound, Bound)> {
+    let s: view InputState = rt.host.events.input
+    if s.composing.is_none() { return .None }
+    let at = edit_place(rt)
+    if at.is_none() { return .None }
+    if is_field(rt.host.doc, at) {
+        if at != s.composing || s.composing_now.from >= s.composing_now.to || edit_type(rt.host.doc, at) != s.composing_now.of_type || edit_value(rt, at) != s.composing_now.text { return .None }
+        return .Some((Bound { node: at, at: s.composing_now.from }, Bound { node: at, at: s.composing_now.to }))
+    }
+    if editing_host(rt.host.doc, at) != s.composing { return .None }
+    composed_range(rt)
+}
+
+/// The composition in an editable element, which may have stopped being one.
+priv fn composed_range(rt: js.Runtime) -> Option<(Bound, Bound)> {
+    let host = rt.host.events.input.composing
+    let range = rt.host.events.input.composing_range
+    if range.is_none() || !connected(rt.host.doc, host) { return .None }
+    let r = range_at(rt, range)
+    if r.start == r.end || !rt.host.doc.is_inclusive_ancestor(host, r.start.node) || !rt.host.doc.is_inclusive_ancestor(host, r.end.node) { return .None }
+    .Some((r.start, r.end))
+}
+
+/// An edit in control `n` put `added` units where `a..b` was. The composition follows as a live range does.
+priv fn composition_follows(mut c: Snap, a: u32, b: u32, added: u32, move now: str) {
+    let len = html_units(now)
+    c.from = std.num.min(followed(c.from, a, b, added), len)
+    c.to = std.num.min(followed(c.to, a, b, added), len)
+    c.text = now
+}
+priv fn followed(at: u32, a: u32, b: u32, added: u32) -> u32 { if at <= a { at } else if at <= b { a } else { at - (b - a) + added } }
+
+/// Whether an input method can write in `n`.
+priv fn takes_text(d: dom.Document, n: base.NodeId) -> bool {
+    if !is_field(d, n) { return editing_host(d, n).is_some() }
+    focus_text_control(d, n) && !has_html(d, n, "readonly") && !control_disabled(d, n)
+}
+
+/// What is selected where `n` is edited, in document order.
+priv fn chosen_bounds(mut rt: js.Runtime, n: base.NodeId) -> (Bound, Bound) {
+    if !is_field(rt.host.doc, n) {
+        let top = editing_host(rt.host.doc, n)
+        return edit_bounds(mut rt, top, "")
+    }
+    let i = field_ix(mut rt.host, n)
+    let end = std.num.min(rt.host.html_api.data[i].end, html_units(edit_value(rt, n)))
+    (Bound { node: n, at: std.num.min(rt.host.html_api.data[i].start, end) }, Bound { node: n, at: end })
+}
+
+priv fn choose_bounds(mut rt: js.Runtime, n: base.NodeId, a: Bound, b: Bound) needs { jsjit.RunGenerated } {
+    if is_field(rt.host.doc, n) { edit_set(mut rt.host, n, a.at, b.at) } else { select_between(mut rt, a, b) }
+}
+
+/// The position in `c` that is `units` UTF-16 units from its start, or its nearer end.
+priv fn spot_at(c: Spots, units: i64) -> u64 {
+    let i: u64 = 0
+    let left = units
+    while i < c.list.len() && left > 0 {
+        left -= if c.list[i].ch > 65535 { 2 } else { 1 }
+        i += 1
+    }
+    i
+}
+
+/// Select units `from..to` of everything in `n`. As in Chrome, an end before the start means all the rest.
+priv fn choose_units(mut rt: js.Runtime, n: base.NodeId, from: u32, to: u32) needs { jsjit.RunGenerated } {
+    let end: u32 = if to < from { 0xffffffff } else { to }
+    if is_field(rt.host.doc, n) {
+        let len = html_units(edit_value(rt, n))
+        edit_set(mut rt.host, n, std.num.min(from, len), std.num.min(end, len))
+        return
+    }
+    let top = editing_host(rt.host.doc, n)
+    let c = caret_spots(mut rt.host, top)
+    let a = caret_place(c, spot_at(c, from.to_i64()))
+    let b = caret_place(c, spot_at(c, end.to_i64()))
+    select_between(mut rt, a, b)
+}
+
+/// The place `off` units after `a`, where the text `a..b` starts. It can be outside of that text.
+priv fn place_from(mut rt: js.Runtime, n: base.NodeId, a: Bound, b: Bound, off: i64) -> Bound {
+    let at = a.at.to_i64() + off
+    if is_field(rt.host.doc, n) { return Bound { node: n, at: std.num.clamp(at, 0, html_units(edit_value(rt, n)).to_i64()).to_u32() } }
+    if a.node == b.node && off >= 0 && at <= b.at.to_i64() { return Bound { node: a.node, at: at.to_u32() } }
+    let top = editing_host(rt.host.doc, n)
+    let c = caret_spots(mut rt.host, top)
+    let before = off
+    for i in 0..caret_index(rt.host.doc, c, a) { before += if c.list[i].ch > 65535 { 2 } else { 1 } }
+    caret_place(c, spot_at(c, before))
+}
+
+priv fn composition_event(mut rt: js.Runtime, n: base.NodeId, name: str, data: str) needs { jsjit.RunGenerated } {
+    let flags = EventInit { bubbles: true, cancelable: true, composed: true }
+    let h = CompositionEvent_new(mut rt, name, CompositionEventInit { base: UIEventInit { base: move flags, r#view: WINDOW }, data: base.own(data) })
+    let target = node_target(rt.host.doc, n)
+    let _ = dispatch_event(mut rt, target, h, true)
+}
+
+/// Tell the page that `text` is coming, which it can't refuse. Returns where the text goes by then, if anywhere.
+priv fn composition_coming(mut rt: js.Runtime, text: str) -> base.NodeId needs { jsjit.RunGenerated } {
+    let n = edit_place(rt)
+    if n.is_none() { return n }
+    composition_event(mut rt, n, "compositionupdate", text)
+    n = edit_place(rt)
+    if n.is_none() { return n }
+    let _ = edit_notify(mut rt, n, "insertCompositionText", .Some(base.own(text)), true, true)
+    edit_place(rt)
+}
+
+/// Put `text` over what is selected in the editable element `top`. Returns where it is then.
+priv fn compose_rich(mut rt: js.Runtime, top: base.NodeId, text: str) -> (Bound, Bound) needs { jsjit.RunGenerated } fails { js.Throw } {
+    let (a, b) = edit_bounds(mut rt, top, "")
+    if a != b && !(text_node(rt.host.doc, a.node) && a.node == b.node) {
+        // Around the text itself, so that formatting of which all is selected stays.
+        let c = caret_spots(mut rt.host, top)
+        let lo = caret_index(rt.host.doc, c, a)
+        let hi = caret_index(rt.host.doc, c, b)
+        if lo < hi && c.list[lo].kind is .Char && c.list[hi - 1].kind is .Char && c.list[lo].at.node == c.list[hi - 1].end.node {
+            a = c.list[lo].at
+            b = c.list[hi - 1].end
+        }
+    }
+    let plain = text.replace("\r\n", "\n").replace("\r", "\n")
+    let len = html_units(plain)
+    if a != b && a.node == b.node && text_node(rt.host.doc, a.node) && !plain.contains("\n") {
+        // Within one text. Deleting first would take emptied formatting away.
+        rt.host.events.input.styles.clear()
+        let keep = space_kept(mut rt, a.node)
+        replace_data(mut rt, a.node, a.at, b.at - a.at, plain)?
+        let end = Bound { node: a.node, at: a.at + len }
+        if !keep { show_spaces(mut rt, a.node, a.at, end.at)? }
+        select_between(mut rt, end, end)
+        return (a, end)
+    }
+    let _ = rich_edit(mut rt, top, "insertText", plain)?
+    let (_, end) = edit_ends(mut rt, top)
+    if !plain.contains("\n") && end.at >= len { return (Bound { node: end.node, at: end.at - len }, end) }
+    let c = caret_spots(mut rt.host, top)
+    let k = caret_index(rt.host.doc, c, end)
+    let from = k - std.num.min(k, char_len(plain))
+    let start = if from < c.list.len() { c.list[from].at } else { end }
+    (start, end)
+}
+
+/// Put `text` over what is selected at `n`, as more of the composition `old` or, when that is elsewhere or nothing, as a
+/// new one. Returns where it is then and what of it went in, or None when nothing changed.
+priv fn compose_put(mut rt: js.Runtime, n: base.NodeId, move old: Composition, text: str, settled: bool) -> Option<(Bound, Bound, str)> needs { jsjit.RunGenerated } {
+    if !takes_text(rt.host.doc, n) { return .None }
+    let field = is_field(rt.host.doc, n)
+    let top = if field { n } else { editing_host(rt.host.doc, n) }
+    // Ranges and nodes are in nobody's hands but ours meanwhile.
+    rt.no_gc += 1
+    defer { rt.no_gc -= 1 }
+    let before = snap(mut rt, top)
+    let more = old.node == top
+    let start = if more { old.start.clone() } else { before.text.clone() }
+    let edited = if more { old.edited } else { rt.host.events.input.edited }
+    let told = base.own(text)
+    let (a, b) = chosen_bounds(mut rt, n)
+    if text.is_empty() {
+        if a == b { return .None }
+        let none: Option<str> = .None
+        let done = if field { field_edit(mut rt, n, "deleteContentBackward", mut none) } else { rich_edit(mut rt, top, "deleteContentBackward", "") catch { js.Throw { .. } => false } }
+        if !done { return .None }
+        b = a
+    } else if field {
+        let data: Option<str> = .Some(base.own(text))
+        if settled { data = .Some(number_data(mut rt, n, data) ?? "") }
+        if !field_edit(mut rt, n, if settled { "insertFromComposition" } else { "insertCompositionText" }, mut data) { return .None }
+        told = data.clone() ?? ""
+        b = chosen_bounds(mut rt, n).1
+        a = Bound { node: n, at: b.at - std.num.min(b.at, html_units(told)) }
+    } else {
+        let ends = compose_rich(mut rt, top, text) catch { js.Throw { .. } => return .None }
+        a = ends.0
+        b = ends.1
+    }
+    remember_composition(mut rt, top, start, move before)
+    let now = if field { edit_value(rt, n) } else { "" }
+    // A control that holds again what it did before has no `change` to report for this.
+    if field && now == start { rt.host.events.input.edited = edited }
+    if !settled && a != b {
+        let at = Snap { text: move now, from: a.at, to: b.at, of_type: edit_type(rt.host.doc, top) }
+        keep_composition(mut rt, Composition { node: top, now: move at, start: move start, edited })
+        if !field {
+            let range = new_range(mut rt, a, b)
+            let v = wrap_abstract_range(mut rt, range)
+            let r = rt.root(v)
+            rt.host.events.input.composing_range = range
+            rt.host.events.input.composing_root = r
+        }
+    }
+    .Some((a, b, told))
+}
+
+/// Show `text` as the composition, in place of the one there is, else of the selection, else of units `replace` of
+/// everything. What is selected then counts from the start of `text`. No text takes the composition back.
+pub fn user_compose(mut rt: js.Runtime, text: str, from: i32, to: i32, replace: Option<(u32, u32)> = .None) needs { jsjit.RunGenerated } {
+    let n = edit_place(rt)
+    if n.is_none() || !takes_text(rt.host.doc, n) { return }
+    let at = composed(rt)
+    if text.is_empty() && at.is_some() { settle_composition(mut rt, ""); return }
+    if at.is_none() { if replace is .Some(r) { choose_units(mut rt, n, r.0, r.1) } }
+    if text.is_empty() {
+        let (a, b) = chosen_bounds(mut rt, n)
+        if a == b || !edit_notify(mut rt, n, "deleteContentBackward", .None, true) || !connected(rt.host.doc, n) { return }
+        // With nothing selected any more this would be a Backspace.
+        let (c, d) = chosen_bounds(mut rt, n)
+        if c != d { let _ = edit_apply(mut rt, n, "deleteContentBackward", .None) }
+        return
+    }
+    // While the page hears of it there is none: a focus that moves now ends nothing.
+    let old = take_composition(mut rt)
+    if at is .Some(was) { choose_bounds(mut rt, n, was.0, was.1) }
+    else {
+        // One that the page ended has nothing to do with this one.
+        old = Composition {}
+        let chosen = chosen_text(mut rt)
+        composition_event(mut rt, n, "compositionstart", chosen)
+    }
+    n = composition_coming(mut rt, text)
+    if n.is_none() { return }
+    let .Some(put) = compose_put(mut rt, n, move old, text, false) else { return }
+    let a = place_from(mut rt, n, put.0, put.1, from.to_i64())
+    let b = if to <= from { a } else { place_from(mut rt, n, put.0, put.1, to.to_i64()) }
+    choose_bounds(mut rt, n, a, b)
+    let _ = edit_notify(mut rt, n, "insertCompositionText", .Some(put.2.clone()), false, true)
+}
+
+/// End the composition with `text` in its place, or with nothing.
+priv fn settle_composition(mut rt: js.Runtime, text: str) needs { jsjit.RunGenerated } {
+    let .Some(was) = composed(rt) else { return }
+    let n = edit_place(rt)
+    let old = take_composition(mut rt)
+    choose_bounds(mut rt, n, was.0, was.1)
+    n = composition_coming(mut rt, text)
+    if n.is_none() { return }
+    if text.is_empty() {
+        let gone = compose_put(mut rt, n, move old, "", true)
+        if !connected(rt.host.doc, n) { return }
+        // The text has gone by now, whatever a listener says.
+        let _ = text_input(mut rt, n, "")
+        if gone.is_some() && connected(rt.host.doc, n) { let _ = edit_notify(mut rt, n, "insertCompositionText", .None, false, true) }
+    } else {
+        let (a, b) = chosen_bounds(mut rt, n)
+        // Only what fits is announced.
+        let fits = base.own(text)
+        if is_field(rt.host.doc, n) {
+            let data: Option<str> = .Some(base.own(text))
+            let given = number_data(mut rt, n, data) ?? ""
+            let kept = html_units(edit_value(rt, n)).to_u64() - (b.at - a.at).to_u64()
+            fits = field_fits(rt.host.doc, n, "insertFromComposition", given, kept) ?? ""
+        }
+        let go = text_input(mut rt, n, fits)
+        let now = edit_place(rt)
+        if now.is_some() { n = now } else if !connected(rt.host.doc, n) { return }
+        if go {
+            if compose_put(mut rt, n, move old, text, true) is .Some(put) { let _ = edit_notify(mut rt, n, "insertCompositionText", .Some(put.2.clone()), false, true) }
+        } else if takes_text(rt.host.doc, n) {
+            // What was shown stays, and the caret is where it would be.
+            let (c, d) = chosen_bounds(mut rt, n)
+            let caret = place_from(mut rt, n, c, d, html_units(fits).to_i64())
+            choose_bounds(mut rt, n, caret, caret)
+        }
+    }
+    let last = edit_place(rt)
+    if last.is_some() { n = last } else if !connected(rt.host.doc, n) { return }
+    composition_event(mut rt, n, "compositionend", text)
+}
+
+/// The focus is about to go: what is shown stays, but for what is over `maxlength`.
+priv fn finish_composition(mut rt: js.Runtime) needs { jsjit.RunGenerated } {
+    if composed_range(rt) is .Some(r) {
+        let text = range_lines(mut rt, AbstractRange { start: r.0, end: r.1 })
+        let n = take_composition(mut rt).node
+        composition_event(mut rt, n, "compositionend", text)
+        return
+    }
+    let at = composed(rt)
+    let n = edit_place(rt)
+    if at is .Some(w) {
+        let value = edit_value(rt, n)
+        let text = units_slice(value, w.0.at, w.1.at)
+        let max = field_max(rt.host.doc, n)
+        if max >= 0 && html_units(value).to_i64() > max.to_i64() && takes_text(rt.host.doc, n) { settle_composition(mut rt, text); return }
+        let _ = take_composition(mut rt)
+        composition_event(mut rt, n, "compositionend", text)
+    } else { let _ = take_composition(mut rt) }
+}

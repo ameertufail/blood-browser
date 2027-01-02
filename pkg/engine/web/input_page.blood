@@ -6,6 +6,18 @@ priv enum Leap { None, Out, Into(base.NodeId) }
 
 priv struct InputState {
     leap: Leap = .None
+    /// The control or the editing host that an input method's unsettled text is in (input_compose.blood), if any. The
+    /// fields after it mean nothing without it. They aren't a struct of their own to spare the compiler's type
+    /// graph (CONTRIBUTING.md).
+    composing: base.NodeId = base.NO_NODE
+    /// In a control: where that text is, and the value and `type` that go with it. A script that changes one of those ends it.
+    composing_now: Snap = Snap {}
+    /// In an editable element: a live range around it, and what keeps that one alive while there is one.
+    composing_range: Handle = NO_HANDLE
+    composing_root: js.Root = js.Root { ix: NO_SLOT }
+    /// What was there before it, and the control that already had a `change` to report.
+    composing_start: str = ""
+    composing_edited: base.NodeId = base.NO_NODE
     /// Formatting elements the last deletion emptied, the innermost first.
     styles: Vec<base.NodeId> = []
     /// The keys held down, by `code`, and how the pointer got where it is.

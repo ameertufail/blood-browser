@@ -203,6 +203,8 @@ Rules that keep it whole: a command's function answers `Some(json)`, or `None` w
 - **Workers** are targets: dedicated ones attach under the page's session or the worker's that made them, shared ones under the browser's. They accept `Runtime`, `Network`, `Fetch` and `Log`.
 - `HeapProfiler.collectGarbage` collects the live frame heaps. `takeHeapSnapshot` writes objects and the properties between them, without closures' variables, strings or retained sizes. Any unknown method answers `-32601`, as in Chrome.
 - **The accessibility tree** has Chrome's nodes, properties and ignored parts (`node tests/cdp/axtree.mjs PATH`). It leaves out the insides of media elements and of date and colour inputs.
+- **Input methods**: `Input.imeSetComposition` shows text that isn't settled yet, with the events Chrome sends. `Input.insertText`
+  commits it, empty text takes it back, and moving the focus ends it. Text of several lines gives one `input` event, not one per line.
 - **Tracing** filters the categories reported by `Tracing.getCategories` with
   `categories` or `traceConfig.includedCategories` and `excludedCategories`.
   Screenshots require an explicit disabled-by-default category. Streamed JSON
