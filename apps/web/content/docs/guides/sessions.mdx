@@ -46,6 +46,10 @@ loads, isn't encrypted, and leaves out session storage and IndexedDB.
 Several URLs that save one file need `-j 1`. These options can't be
 combined with `--cookie-jar`.
 
+Whoever has the file is signed in as you. Treat it like a password: keep it
+out of source control, for example with a line in `.gitignore`, and delete
+it when you no longer need it.
+
 ## Reuse an HTTP session
 
 Start the [local HTTP service](/docs/service). Run this Python 3 script
