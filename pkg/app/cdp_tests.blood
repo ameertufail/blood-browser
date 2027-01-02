@@ -1077,3 +1077,48 @@ test "Fetch retirement on slot replacement releases the old document only" {
         assert p.host.backlog.any({ e => e is .Failed { id, message, .. } && id == late && message == "net::ERR_ABORTED" })
     }
 }
+
+test "Network.responseReceivedExtraInfo lists the cookies an answer and a redirect before it could not set" {
+    provide { jsjit.RunGenerated.Off } {
+    let c = runtime_test_cdp()
+    c.sess.push(PageSess { ix: 1, sid: "" })
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { visuals: false })
+    defer p.close()
+    let _ = network_command(mut c, mut p, 1, "Network.enable", std.json.Value.parse("{}")?)?
+    let id = p.host.io.start(net.Request { url: "http://a.test/in", credentials: .Omit })
+    net_notes(mut c, mut p)
+    c.tx = std.bytes.Bytes.new()
+
+    let cookie = net.Cookie { name: "sid", value: "1", domain: "a.test", host_only: true, secure: true }
+    let refused: Vec<net.RefusedCookie> = [
+        net.RefusedCookie { reasons: ["SecureOnly", "OverwriteSecure"], line: "sid=1; Secure", cookie: .Some(cookie) },
+        net.RefusedCookie { reasons: ["InvalidDomain"], line: "x=\"1\"; Domain=b.test" }
+    ]
+    let wire = net.WireHeaders { sent: [], received: [net.Header { name: "set-cookie", value: "sid=1; Secure" }], refused }
+    let hop = net.Head { url: "http://a.test/in", status: 302, status_text: "Found", redirected: false, headers: [], protocol: "http/1.1", wire: .Some(wire) }
+    let last = net.Head { url: "http://a.test/out", status: 200, status_text: "OK", redirected: true, headers: [], protocol: "http/1.1", wire: .Some(net.WireHeaders { sent: [], received: [] }) }
+    p.host.io.tap.notes.push(.Hop { id, head: hop })
+    p.host.io.tap.notes.push(.Start { id, req: net.Request { url: "http://a.test/out", credentials: .Omit }, held: false, at: 0.0 })
+    p.host.io.tap.notes.push(.Head { id, head: last, at: 0.0 })
+    net_notes(mut c, mut p)
+
+    let blocked: Vec<std.json.Value> = []
+    let order: Vec<str> = []
+    loop {
+        let frame = take_frame(mut c.tx) ?? break
+        if frame.kind == FRAME_CTL { continue }
+        let value = std.json.decode_value_bytes(frame.body, 32)?
+        let params = j_at(value, "params")
+        let method = j_str(value, "method")
+        if method == "Network.requestWillBeSent" { assert j_bool(params, "redirectHasExtraInfo", false) }
+        if method == "Network.responseReceivedExtraInfo" { blocked.push(j_at(params, "blockedCookies")) }
+        order.push(method)
+    }
+    assert order == ["Network.requestWillBeSentExtraInfo", "Network.responseReceivedExtraInfo", "Network.requestWillBeSent",
+        "Network.requestWillBeSentExtraInfo", "Network.responseReceivedExtraInfo", "Network.responseReceived"]
+    assert blocked.len() == 2 && blocked[0].len() == 2 && blocked[1].len() == 0
+    assert blocked[0].at_view(0) is .Some(first) && j_at(first, "blockedReasons").encode() == "[\"SecureOnly\",\"OverwriteSecure\"]" && j_str(first, "cookieLine") == "sid=1; Secure"
+        && j_str(j_at(first, "cookie"), "name") == "sid" && j_bool(j_at(first, "cookie"), "secure", false)
+    assert blocked[0].at_view(1) is .Some(second) && j_at(second, "blockedReasons").encode() == "[\"InvalidDomain\"]" && j_str(second, "cookieLine") == "x=\"1\"; Domain=b.test" && !j_has(second, "cookie")
+    }
+}
