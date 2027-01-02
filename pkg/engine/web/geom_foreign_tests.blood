@@ -1,0 +1,109 @@
+namespace web
+
+/// `show` puts the label in place of `@`. `same(a, b)`: two elements are equally large, and not empty. `at(a, x, y)`: where it is from the corner of `box`.
+priv const FOREIGN_TOOLS: str = """
+    const near = (a, b) => Math.abs(a - b) < 0.1;
+    const same = (a, b) => { const p = a.getBoundingClientRect(), q = b.getBoundingClientRect(); return p.width > 0 && p.height > 0 && near(p.width, q.width) && near(p.height, q.height) };
+    const at = (a, x, y) => { const p = a.getBoundingClientRect(), q = box.getBoundingClientRect(); return near(p.x - q.x, x) && near(p.y - q.y, y) };
+    const LABEL = '<div id=label style="display:table;white-space:nowrap">Start</div>';
+    const show = s => { box.innerHTML = s.replace('@', LABEL) };
+    """
+
+priv const FOREIGN_PAGE: str = "<!doctype html><style>body{margin:8px}svg{display:block}</style><div id=box></div><div id=twin style='display:table;white-space:nowrap'>Start</div>"
+
+test "HTML in an empty foreignObject has the size it has elsewhere" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, FOREIGN_PAGE)
+    let _ = run(mut rt, FOREIGN_TOOLS)
+    assert run(mut rt, "show(`<svg width=300 height=100><foreignObject width=0 height=0>@</foreignObject></svg>`), same(label, twin) && at(label, 0, 0)") == "true"
+    assert run(mut rt, "label.getClientRects().length === 1 && label.checkVisibility()") == "true"
+    assert run(mut rt, "['offsetWidth','offsetHeight','clientWidth','clientHeight','scrollWidth','scrollHeight'].every(k => label[k] > 0 && label[k] === twin[k])") == "true"
+    // What a page does next: the label gets the room it needs, and other text.
+    assert run(mut rt, "label.parentNode.setAttribute('width', label.offsetWidth), label.parentNode.setAttribute('height', 50), same(label, twin)") == "true"
+    assert run(mut rt, "label.textContent = twin.textContent = 'A longer label', same(label, twin)") == "true"
+    assert run(mut rt, "label.style.fontSize = twin.style.fontSize = '40px', same(label, twin)") == "true"
+    // The attributes may be missing or negative. A block is as wide as the foreignObject.
+    assert run(mut rt, "show(`<svg width=300 height=100><foreignObject><div id=label>Start</div></foreignObject></svg>`), label.getBoundingClientRect().width === 0 && label.getBoundingClientRect().height > 0") == "true"
+    assert run(mut rt, "twin.textContent = 'Start', twin.style.fontSize = '', show(`<svg width=300 height=100><foreignObject width=-5 height=-5>@</foreignObject></svg>`), same(label, twin)") == "true"
+    }
+}
+
+test "HTML in a foreignObject is where the SVG around it puts it" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, FOREIGN_PAGE)
+    let _ = run(mut rt, FOREIGN_TOOLS)
+    assert run(mut rt, "show(`<svg width=300 height=100 style='padding:7px;border:3px solid'><foreignObject x=10 y=20 width=200 height=50>@</foreignObject></svg>`), same(label, twin) && at(label, 20, 30)") == "true"
+    assert run(mut rt, "show(`<svg width=300 height=100 viewBox='0 0 150 50'><foreignObject x=10% y=10% width=50% height=50%><div id=label>Start</div></foreignObject></svg>`), at(label, 30, 10) && near(label.getBoundingClientRect().width, 150) && label.offsetWidth === 75") == "true"
+    assert run(mut rt, "show(`<svg width=300 height=100><g transform='translate(20,10) scale(2)'><foreignObject x=5 y=5 width=0 height=0>@</foreignObject></g></svg>`), at(label, 30, 20) && near(label.getBoundingClientRect().width, 2 * twin.getBoundingClientRect().width) && label.offsetWidth === twin.offsetWidth") == "true"
+    assert run(mut rt, "show(`<svg width=300 height=100><svg x=30 y=10 width=100 height=50><foreignObject width=50% height=20><div id=label>a</div></foreignObject></svg></svg>`), at(label, 30, 10) && near(label.getBoundingClientRect().width, 50)") == "true"
+    assert run(mut rt, "show(`<svg width=0 height=0><foreignObject width=50 height=20>@</foreignObject></svg>`), same(label, twin) && at(label, 0, 0)") == "true"
+    // The page scrolls, and its own boxes are still there after the reads.
+    assert run(mut rt, "show(`<svg width=300 height=100><foreignObject x=10 y=20 width=200 height=50>@</foreignObject></svg><p style='height:5000px'>`), scrollTo(0, 60), scrollY === 60 && at(label, 10, 20) && near(box.getBoundingClientRect().y, 8 - 60)") == "true"
+    }
+}
+
+test "inline boxes, ranges and SVG inside a foreignObject have rectangles" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, FOREIGN_PAGE)
+    let _ = run(mut rt, FOREIGN_TOOLS)
+    assert run(mut rt, """
+        twin.innerHTML = 'ab <span>two<br>lines</span>';
+        show(`<svg width=300 height=100><foreignObject width=0 height=0><div style="display:inline-block;white-space:nowrap">ab <span id=label>two<br>lines</span></div></foreignObject></svg>`);
+        const span = twin.querySelector('span');
+        same(label, span) && label.getClientRects().length === span.getClientRects().length && label.getClientRects().length > 1
+        """) == "true"
+    assert run(mut rt, """
+        const range = n => { const r = document.createRange(); r.setStart(n, 1); r.setEnd(n, 2); return r };
+        const a = range(label.firstChild).getBoundingClientRect(), b = range(span.firstChild).getBoundingClientRect();
+        a.width > 0 && near(a.width, b.width) && near(a.height, b.height)
+        """) == "true"
+    assert run(mut rt, "twin.innerHTML = 'Start', show(`<svg width=300 height=100><foreignObject x=10 y=10 width=200 height=80><div><svg width=100 height=50><rect id=icon x=5 y=5 width=20 height=10 /><foreignObject x=5 y=15 width=0 height=0>@</foreignObject></svg></div></foreignObject></svg>`), same(label, twin) && at(label, 15, 25) && at(icon, 15, 15) && icon.getBoundingClientRect().width === 20") == "true"
+    assert run(mut rt, "show(`<svg width=300 height=100><foreignObject x=10 y=10 width=200 height=80><svg width=100 height=50><rect id=icon x=5 y=5 width=20 height=10 /></svg></foreignObject></svg>`), at(icon, 15, 15) && icon.getBoundingClientRect().width === 20") == "true"
+    }
+}
+
+test "HTML in a foreignObject that isn't rendered has no rectangle" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, FOREIGN_PAGE)
+    let _ = run(mut rt, FOREIGN_TOOLS)
+    assert run(mut rt, """
+        const none = (open, close) => { show('<svg width=300 height=100>' + open + '<foreignObject width=50 height=20>@</foreignObject>' + close + '</svg>'); return label.getClientRects().length === 0 && label.offsetWidth === 0 && !label.checkVisibility() };
+        const bad = ['defs', 'symbol', 'clipPath', 'mask', 'marker', 'pattern', 'text'].filter(t => !none('<' + t + '>', '</' + t + '>'));
+        if (!none('<g style="display:none">', '</g>')) bad.push('style');
+        if (!none('<g display=none>', '</g>')) bad.push('attribute');
+        if (!none('<switch><g></g>', '</switch>')) bad.push('second in switch');
+        if (none('<switch><g requiredExtensions="x"></g>', '</switch>')) bad.push('first in switch');
+        if (none('<a>', '</a>')) bad.push('a');
+        bad.join()
+        """) == ""
+    }
+}
+
+test "HTML slotted into a shadow tree with a foreignObject is measured there" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, FOREIGN_PAGE)
+    let _ = run(mut rt, FOREIGN_TOOLS)
+    assert run(mut rt, """
+        show('<svg width=300 height=100><foreignObject x=10 y=20 width=0 height=0><div id=host></div></foreignObject></svg>');
+        host.attachShadow({ mode: 'open' }).innerHTML = LABEL + '<slot></slot>';
+        const inner = host.shadowRoot.getElementById('label');
+        host.innerHTML = '<div id=own style="display:table;white-space:nowrap">Start</div>';
+        same(inner, twin) && at(inner, 10, 20) && same(own, twin) && own.getBoundingClientRect().y > inner.getBoundingClientRect().y
+        """) == "true"
+    assert run(mut rt, """
+        show('<div id=outer>' + LABEL + '</div>');
+        outer.attachShadow({ mode: 'open' }).innerHTML = '<svg width=300 height=100 style="display:block"><foreignObject x=10 y=20 width=0 height=0><slot></slot></foreignObject></svg>';
+        same(label, twin) && at(label, 10, 20)
+        """) == "true"
+    }
+}

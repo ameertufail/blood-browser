@@ -2,12 +2,13 @@
 /// box. And the points that belong to them.
 namespace web
 
-/// The outermost `<svg>` around an element inside one, or nothing.
-priv fn svg_top(d: dom.Document, n: base.NodeId) -> base.NodeId {
+/// The outermost `<svg>` around an element inside one, or nothing. Unless `across`, the outermost one that draws it:
+/// what is in a `<foreignObject>` isn't a shape of the `<svg>` around that.
+priv fn svg_top(d: dom.Document, n: base.NodeId, across: bool = true) -> base.NodeId {
     if n.is_none() || !(d.at(n).kind is .Element) || !(d.at(n).ns is .Svg) { return base.NO_NODE }
     let best = base.NO_NODE
     let at = d.at(n).parent
-    while at.is_some() && d.at(at).kind is .Element && d.at(at).ns is .Svg {
+    while at.is_some() && d.at(at).kind is .Element && d.at(at).ns is .Svg && (across || !is_foreign_object(d, at)) {
         if d.atoms.text(d.at(at).name) == "svg" { best = at }
         at = d.at(at).parent
     }
@@ -17,16 +18,13 @@ priv fn svg_top(d: dom.Document, n: base.NodeId) -> base.NodeId {
 /// The shapes of `n` in `<svg>` element `top`, or of `top` itself, and how to get from their coordinates
 /// to the viewport's.
 priv fn svg_shapes(mut h: Host, top: base.NodeId, n: base.NodeId) -> (Vec<paint.SvgPlace>, base.Affine) {
-    let b = fresh_box(mut h, top)
-    if b == layout.NONE { return ([], base.IDENTITY) }
-    let x: view layout.LBox = h.view.tree.boxes[b]
-    let area = base.Rect { x: x.border.l + x.padding.l, y: x.border.t + x.padding.t, w: x.w - x.border.l - x.border.r - x.padding.l - x.padding.r, h: x.h - x.border.t - x.border.b - x.padding.t - x.padding.b }
-    (paint.svg_places_in(h.doc, h.view.styles, mut h.db, top, n, area), box_matrix(h, b, layout.NONE))
+    let (area, m) = svg_area(mut h, top) ?? return ([], base.IDENTITY)
+    (paint.svg_places_in(h.doc, h.view.styles, mut h.db, top, n, area), m)
 }
 
 /// The rectangle of an element that has no box of its own but shows something.
 priv fn inside_rect(mut h: Host, n: base.NodeId) -> Option<base.Rect> {
-    let top = svg_top(h.doc, n)
+    let top = svg_top(h.doc, n, false)
     if top.is_some() {
         let (list, m) = svg_shapes(mut h, top, n)
         // Curved runs still use the enclosing text as a fallback.
@@ -42,6 +40,9 @@ priv fn inside_rect(mut h: Host, n: base.NodeId) -> Option<base.Rect> {
         for s in list { if h.doc.is_inclusive_ancestor(owner, s.node) { rects.push(s.path.transformed(m).bounds()) } }
         return if rects.is_empty() { .None } else { .Some(bounds_of(rects)) }
     }
+    let rects = foreign_rects(mut h, n)
+    // Only among several do the empty ones not count.
+    if !rects.is_empty() { return .Some(if rects.len() == 1 { rects[0] } else { bounds_of(rects) }) }
     if !(html_tag(h.doc, n) is "option" | "optgroup") { return .None }
     let list = h.doc.at(n).parent
     while list.is_some() && html_tag(h.doc, list) is "optgroup" | "option" | "div" { list = h.doc.at(list).parent }

@@ -682,8 +682,11 @@ pub fn text_rects(mut h: Host, n: base.NodeId, from: u32, to: u32) -> Vec<base.R
                 if inside_rect(mut h, up) is .Some(r) { return [r] }
             }
         }
-        return []
+        return foreign_text_rects(mut h, n, from, to)
     }
+    box_text_rects(h, n, b, from, to)
+}
+priv fn box_text_rects(h: Host, n: base.NodeId, b: u32, from: u32, to: u32) -> Vec<base.Rect> {
     let owner = line_owner(h, b)
     if owner == NO_BOX { return [] }
     let steps = text_steps(h, b)

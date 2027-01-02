@@ -6,8 +6,7 @@ namespace paint
 priv fn foreign_object(mut p: Painter, mut db: fonts.FontDb, g: Svg, n: base.NodeId, size: base.Size) {
     if p.in_foreign || g.d.at(n).first.is_none() { return }
     let .Some(st) = g.css else { return }
-    let r = rect(length(svg_property(g,n,css.prop.X,"x"),size.w,0.0),length(svg_property(g,n,css.prop.Y,"y"),size.h,0.0),
-        length(svg_property(g,n,css.prop.WIDTH,"width"),size.w,0.0),length(svg_property(g,n,css.prop.HEIGHT,"height"),size.h,0.0))
+    let r = foreign_rect(g,n,size)
     if r.is_empty() || !sees(p,r) { return }
     // A sub-layout still needs index tables for the enclosing document.
     let cost = g.d.nodes.len() + st.pool.len() + st.exprs.len() + 256
@@ -26,4 +25,41 @@ priv fn foreign_object(mut p: Painter, mut db: fonts.FontDb, g: Svg, n: base.Nod
         restore(mut p)
     }
     p.in_foreign = false
+}
+
+priv fn foreign_rect(g: Svg, n: base.NodeId, size: base.Size) -> base.Rect {
+    rect(length(svg_property(g,n,css.prop.X,"x"),size.w,0.0),length(svg_property(g,n,css.prop.Y,"y"),size.h,0.0),
+        length(svg_property(g,n,css.prop.WIDTH,"width"),size.w,0.0),length(svg_property(g,n,css.prop.HEIGHT,"height"),size.h,0.0))
+}
+
+/// The viewport that the contents of `<foreignObject>` `n` are laid out in, and how to get from there to the
+/// coordinates of `area`, where `<svg>` element `root` is shown. An empty one is laid out too: scripts measure what
+/// is inside to choose its size. `None` when `n` isn't rendered.
+pub fn svg_foreign(d: dom.Document, styles: css.Styles, root: base.NodeId, n: base.NodeId, area: base.Rect) -> Option<(base.Size, base.Affine)> {
+    let images = Images { by_url: Map.new(), items: [] }
+    let g = Svg { d, root, css: .Some(styles), images }
+    let at = n
+    for _ in 0..64 {
+        if at == root { break }
+        if svg_property(g,at,css.prop.DISPLAY,"display") == "none" || !svg_allowed(d,at) { return .None }
+        if node_style(g,at) is .Some(s) && s.display is .None { return .None }
+        let up = d.at(at).parent
+        if up.is_none() { return .None }
+        let tag = d.atoms.text(d.at(up).name)
+        if tag == "switch" {
+            // Only the first child that may be drawn is.
+            let child = d.at(up).first
+            while child != at {
+                if d.at(child).kind is .Element && svg_allowed(d,child) { return .None }
+                child = d.at(child).next
+            }
+        } else if !(tag is "svg" | "g" | "a") { return .None }
+        at = up
+    }
+    if at != root { return .None }
+    let (inner,size) = svg_frame(d,styles,root,n,area)
+    // An `<svg>` without a size of its own still has a place.
+    let m = if area.is_empty() { translate(area.x,area.y) } else { inner }
+    let r = foreign_rect(g,n,size)
+    .Some((base.Size { w: max2(r.w,0.0), h: max2(r.h,0.0) },m.mul(translate(r.x,r.y))))
 }
