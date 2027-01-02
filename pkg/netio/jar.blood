@@ -43,18 +43,24 @@ priv fn unsafe_field(s: str) -> bool {
     false
 }
 
+priv fn protected_name(n: str) -> bool { n.starts_with("__host-") || n.starts_with("__secure-") || n.starts_with("__http-") }
+
+/// Whether a cookie has what the prefix of its name promises.
+priv fn prefix_fits(c: Cookie) -> bool {
+    // A cookie without a name must not pass for one with a protected name: only its value is sent.
+    if c.name.is_empty() { return !protected_name(net.lower(c.value)) }
+    let n = net.lower(c.name)
+    if n.starts_with("__host-") && (!c.host_only || c.path != "/" || !c.secure) { return false }
+    if n.starts_with("__secure-") && !c.secure { return false }
+    !(n.starts_with("__http-") || n.starts_with("__host-http-")) || (c.http_only && c.secure)
+}
+
 /// Whether the parts of a cookie are well formed and fit the prefix of its name. Nothing sends one that isn't.
 pub fn cookie_well_formed(c: Cookie) -> bool {
     if c.name.len() + c.value.len() > 4096 || (c.name.is_empty() && c.value.is_empty()) || c.name.contains("=") || unsafe_field(c.name) || unsafe_field(c.value) { return false }
     if !c.path.starts_with("/") || c.path.len() > 1024 || unsafe_field(c.path) { return false }
     if c.domain.is_empty() || c.domain.len() > 254 || c.domain.starts_with(".") || c.domain.contains("..") || unsafe_field(c.domain) { return false }
-    // A cookie without a name must not pass for one with a protected name: only its value is sent.
-    let n = net.lower(if c.name.is_empty() { c.value } else { c.name })
-    if c.name.is_empty() { return !(n.starts_with("__host-") || n.starts_with("__secure-") || n.starts_with("__http-")) }
-    if n.starts_with("__host-") && (!c.host_only || c.path != "/" || !c.secure) { return false }
-    if n.starts_with("__secure-") && !c.secure { return false }
-    if (n.starts_with("__http-") || n.starts_with("__host-http-")) && (!c.http_only || !c.secure) { return false }
-    true
+    prefix_fits(c)
 }
 
 /// IP addresses and public suffixes can only be exact cookie hosts.
@@ -202,16 +208,32 @@ priv fn cookie_date(s: str) -> Option<i64> {
     .Some(std.time.days_from_civil(d) * 86400 + (h * 3600 + m * 60 + sec).to_i64())
 }
 
+priv fn refused(line: str, move reasons: Vec<str>, move cookie: Option<Cookie>) -> Option<RefusedCookie> {
+    .Some(RefusedCookie { line: net.own(line), reasons: move reasons, cookie: move cookie })
+}
+
 pub fn Jar.set_line(mut jar: Jar, u: std.url.Url, line: str, src: CookieFrom, rel: SiteRel, nav: bool, now: i64, top: str = "", ancestor: bool = false) {
-    if line.len() > 16384 || u.host.is_empty() || !(u.scheme == "http" || u.scheme == "https" || u.scheme == "ws" || u.scheme == "wss") { return }
+    let _ = jar.try_line(u, line, src, rel, nav, now, top, ancestor)
+}
+
+/// `set_line` that tells why a cookie was refused, as Chrome does. Like there, nothing is said about `Partitioned`
+/// without `Secure`, nor about scripts and `HttpOnly`: DevTools has no name for either.
+pub fn Jar.try_line(mut jar: Jar, u: std.url.Url, line: str, src: CookieFrom, rel: SiteRel, nav: bool, now: i64, top: str = "", ancestor: bool = false) -> Option<RefusedCookie> {
+    if u.host.is_empty() || !(u.scheme == "http" || u.scheme == "https" || u.scheme == "ws" || u.scheme == "wss") { return .None }
+    if line.len() > 16384 {
+        // Name and value may have 4096 bytes, and there is the "=". Chrome has no limit for the attributes.
+        let pair = line.find(";") ?? line.len()
+        return refused(line, [if pair > 4097 { "NameValuePairExceedsMaxSize" } else { "UnknownError" }], .None)
+    }
     let parts = line.split(";")
-    if parts.is_empty() { return }
+    if parts.is_empty() { return .None }
     // Without "=" it is a value without a name.
     let (name, value) = if (try parts[0].find("=")) is .Ok(eq) { (net.own(parts[0][0..eq]).trim(), net.own(parts[0][eq + 1..]).trim()) } else { ("", parts[0].trim()) }
     let c = Cookie { name: move name, value: move value, domain: u.host.clone(), host_only: true, created: now }
     if std.bytes.rfind_byte(u.path, '/') is .Some(last) && last > 0 { c.path = net.own(u.path[0..last]) }
     c.source_scheme = if u.scheme is "https" | "wss" { "Secure" } else { "NonSecure" }
     let root = false
+    let opaque = false
     let age: Option<i64> = .None
     let domain = ""
     for i in 1..parts.len() {
@@ -224,7 +246,7 @@ pub fn Jar.set_line(mut jar: Jar, u: std.url.Url, line: str, src: CookieFrom, re
             "partitioned" => {
                 c.partition = cookie_site(top)
                 c.cross_site_ancestor = ancestor
-                if c.partition == "" { return }
+                opaque = c.partition == ""
             }
             "httponly" => c.http_only = true
             "domain" => domain = net.lower(val)
@@ -235,26 +257,40 @@ pub fn Jar.set_line(mut jar: Jar, u: std.url.Url, line: str, src: CookieFrom, re
             _ => {}
         }
     }
-    if net.lower(c.name).starts_with("__host-") && (!root || !domain.is_empty()) { return }
-    if !domain.is_empty() {
+    if c.name.is_empty() && c.value.is_empty() { return refused(line, ["NoCookieContent"], .None) }
+    if c.name.len() + c.value.len() > 4096 { return refused(line, ["NameValuePairExceedsMaxSize"], .None) }
+    // A ";" in the path comes from the address. Chrome takes that, so it has no reason for it.
+    if unsafe_field(c.name) || unsafe_field(c.value) || unsafe_field(domain) || (unsafe_field(c.path) && !c.path.contains(";")) { return refused(line, ["DisallowedCharacter"], .None) }
+    let reasons: Vec<str> = []
+    let secure = is_trustworthy(u)
+    let scoped = !domain.is_empty()
+    if scoped {
         if domain.starts_with(".") { domain = net.own(domain[1..]) }
-        if domain.is_empty() || domain.ends_with(".") || !matches_domain(u.host, domain) { return }
-        if cookie_host_only(domain) {
-            if domain != u.host { return }
-        } else { c.domain = move domain; c.host_only = false }
+        if domain.is_empty() || domain.ends_with(".") || !matches_domain(u.host, domain) || (cookie_host_only(domain) && domain != u.host) { reasons.push("InvalidDomain") }
+        else if !cookie_host_only(domain) { c.domain = move domain; c.host_only = false }
     }
+    let n = net.lower(c.name)
+    if !prefix_fits(c) || (protected_name(n) && !secure) || (n.starts_with("__host-") && (!root || scoped)) { reasons.push("InvalidPrefix") }
+    if !reasons.is_empty() { return refused(line, move reasons, .None) }
+    if opaque || (c.partition != "" && !(c.secure && secure)) { return .None }
     if age is .Some(a) { c.expires = .Some(now + std.num.clamp(a, 0, 34560000)) }
     if c.expires is .Some(e) && e > now + 34560000 { c.expires = .Some(now + 34560000) }
-    if c.http_only && src == .Script { return }
-    if c.same_site != "None" && rel == .Cross && !nav { return }
-    let secure = is_trustworthy(u)
-    if c.secure && !secure { return }
+    if c.http_only && src == .Script { return .None }
+    if c.secure && !secure { reasons.push("SecureOnly") }
+    if c.same_site != "None" && rel == .Cross && !nav {
+        // Chrome says "Schemeful" of another site too, not only of another scheme.
+        reasons.push(match c.same_site { "Strict" => "SchemefulSameSiteStrict", "Lax" => "SchemefulSameSiteLax", _ => "SchemefulSameSiteUnspecifiedTreatedAsLax" })
+    }
+    if c.same_site == "None" && !c.secure { reasons.push("SameSiteNoneInsecure") }
     for old in jar.list {
         if old.partition != c.partition || old.cross_site_ancestor != c.cross_site_ancestor || old.name != c.name || stale(old, now) { continue }
-        if src == .Script && old.http_only && c.domain == old.domain && c.path == old.path { return }
-        if !secure && old.secure && (matches_domain(c.domain, old.domain) || matches_domain(old.domain, c.domain)) && matches_path(c.path, old.path) { return }
+        if src == .Script && old.http_only && c.domain == old.domain && c.path == old.path { return .None }
+        if !secure && old.secure && (matches_domain(c.domain, old.domain) || matches_domain(old.domain, c.domain)) && matches_path(c.path, old.path) { reasons.push("OverwriteSecure"); break }
     }
+    if reasons.is_empty() && !valid_cookie(c) { reasons.push("UnknownError") }
+    if !reasons.is_empty() { return refused(line, move reasons, .Some(move c)) }
     jar.put(move c, now, true)
+    .None
 }
 
 /// `nav` is a page navigation by GET or HEAD, `post` one by another method.
@@ -301,10 +337,12 @@ priv fn strangers(u: std.url.Url, above: [str]) -> bool {
 
 /// Every input path uses the same bounded publication queue. The page forwards
 /// full batches to its context before the tail returned by CookieChanges.
-pub fn Io.set_cookie(mut io: Io, u: std.url.Url, line: str, src: CookieFrom, rel: SiteRel, nav: bool, now: i64, top: str = "", ancestor: bool = false) {
-    io.jar.set_line(u,line,src,rel,nav,now,top,ancestor)
+/// Answers why the cookie was refused.
+pub fn Io.set_cookie(mut io: Io, u: std.url.Url, line: str, src: CookieFrom, rel: SiteRel, nav: bool, now: i64, top: str = "", ancestor: bool = false) -> Option<RefusedCookie> {
+    let why = io.jar.try_line(u,line,src,rel,nav,now,top,ancestor)
     let batch = io.jar.take_full_changes()
     if !batch.is_empty() { io.emit(.CookieBatch(move batch)) }
+    why
 }
 
 pub fn Io.document_cookie(mut io: Io, url: str, set: str, top: str, above: [str]) -> str {
@@ -313,6 +351,6 @@ pub fn Io.document_cookie(mut io: Io, url: str, set: str, top: str, above: [str]
     let ancestor = if top == url { false } else if (try std.url.parse(top)).ok() is .Some(t) { site_rel(t,u) == .Cross || strangers(u, above) } else { true }
     // In a frame below another site only `SameSite=None` cookies are there, for scripts too.
     let rel: SiteRel = if ancestor { .Cross } else { .Same }
-    if !set.is_empty() { io.set_cookie(u, set, .Script, rel, false, io.unix,top,ancestor) }
+    if !set.is_empty() { let _ = io.set_cookie(u, set, .Script, rel, false, io.unix,top,ancestor) }
     io.jar.header(u, rel, false, io.unix, true,top,ancestor)
 }

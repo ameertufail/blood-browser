@@ -377,7 +377,15 @@ pub fn Io.job_head(mut io: Io, j: u32, status: u16, reason: str, headers: Vec<ne
     if io.sends_cookies(ji) {
         let rel = cookie_rel(io.jobs[ji].req, io.jobs[ji].url, io.jobs[ji].rel)
         let nav = io.jobs[ji].req.dest == .Document
-        for h in headers { if h.name == "set-cookie" { io.jobs[ji].cookies = true; io.set_cookie(io.jobs[ji].url, h.value, CookieFrom.Http, rel, nav, io.unix,cookie_top(io.jobs[ji].req,io.jobs[ji].url),cookie_ancestor(io.jobs[ji].req,io.jobs[ji].url)) } }
+        let refused: Vec<RefusedCookie> = []
+        for h in headers {
+            if h.name != "set-cookie" { continue }
+            io.jobs[ji].cookies = true
+            let why = io.set_cookie(io.jobs[ji].url, h.value, CookieFrom.Http, rel, nav, io.unix,cookie_top(io.jobs[ji].req,io.jobs[ji].url),cookie_ancestor(io.jobs[ji].req,io.jobs[ji].url))
+            if !io.jobs[ji].req.inspect { continue }
+            if move why is .Some(r) { refused.push(move r) }
+        }
+        io.jobs[ji].refused = move refused
     }
     io.jobs[ji].hollow = false
     if status != 304 && !io.check_opaque(j,status,headers) { return false }
@@ -388,6 +396,8 @@ pub fn Io.job_head(mut io: Io, j: u32, status: u16, reason: str, headers: Vec<ne
         if io.jobs[ji].cors {
             if cors_refusal(headers, io.job_origin(ji), io.jobs[ji].req.credentials) is .Some(why) { io.job_fail(j, .Cors, why); return false }
         }
+        // The cache may take the sent headers.
+        let wire = io.wire_headers(ji, headers, protocol)
         if protocol != "cache" {
             io.jobs[ji].keep = []
             io.cache_begin(ji,status,reason,headers)
@@ -402,7 +412,7 @@ pub fn Io.job_head(mut io: Io, j: u32, status: u16, reason: str, headers: Vec<ne
         let policy = response_referrer_policy(headers)
         if !policy.is_empty() { io.jobs[ji].req.referer_policy = move policy }
         io.jobs[ji].conn = NONE
-        io.job_redirect(j, status, to, reason, headers, protocol)
+        io.job_redirect(j, status, to, reason, headers, protocol, move wire)
         return false
     }
     if status == 304 && !io.jobs[ji].keep.is_empty() {
@@ -440,6 +450,20 @@ pub fn Io.job_head(mut io: Io, j: u32, status: u16, reason: str, headers: Vec<ne
 /// Whether what the page gets is a CORS-opaque answer.
 priv fn Io.job_opaque(io: Io, ji: u64) -> bool { io.jobs[ji].req.mode == .NoCors && io.jobs[ji].rel != .Same }
 
+/// What an inspector is told of the exchange that just answered job `ji`, while it is still on its connection.
+priv fn Io.wire_headers(io: Io, ji: u64, headers: Vec<Header>, protocol: str) -> Option<WireHeaders> {
+    if !io.jobs[ji].req.inspect || protocol == "cache" { return .None }
+    let sent = io.sent_headers(ji, protocol)
+    let revalidated = !io.jobs[ji].validation_protocol.is_empty()
+    let peer: Vec<PeerInfo> = []
+    let ci = io.jobs[ji].conn
+    if ci < io.conns.len() && !io.conns[ci].inner.is_empty() {
+        if inspector_peer(io.conns[ci].inner[0]) is .Some(info) { peer.push(info.clone()) }
+    }
+    .Some(WireHeaders { sent: move sent, revalidated, peer: move peer, refused: io.jobs[ji].refused.clone(),
+        received: if revalidated { io.jobs[ji].validation_headers.clone() } else { headers.clone() } })
+}
+
 pub fn Io.emit_head(io: Io, ji: u64, status: u16, reason: str, headers: Vec<net.Header>, protocol: str) {
     let list: Vec<net.Header> = []
     let script = io.jobs[ji].req.dest == .Fetch || io.jobs[ji].req.dest == .Xhr
@@ -451,18 +475,7 @@ pub fn Io.emit_head(io: Io, ji: u64, status: u16, reason: str, headers: Vec<net.
         if io.jobs[ji].cors && !every && !cors_safe_response(h.name) && !header_has(exposed, h.name) { continue }
         list.push(net.Header { name: h.name.clone(), value: h.value.clone() })
     }
-    let wire: Option<WireHeaders> = .None
-    if io.jobs[ji].req.inspect && protocol != "cache" {
-        let sent = io.sent_headers(ji, protocol)
-        let revalidated = !io.jobs[ji].validation_protocol.is_empty()
-        let peer: Vec<PeerInfo> = []
-        let ci = io.jobs[ji].conn
-        if ci < io.conns.len() && !io.conns[ci].inner.is_empty() {
-            if inspector_peer(io.conns[ci].inner[0]) is .Some(info) { peer.push(info.clone()) }
-        }
-        wire = .Some(WireHeaders { sent: move sent, revalidated, peer: move peer,
-            received: if revalidated { io.jobs[ji].validation_headers.clone() } else { headers.clone() } })
-    }
+    let wire = io.wire_headers(ji, headers, protocol)
     let timing: Vec<TransferClock> = []
     let index = io.jobs[ji].conn
     if io.config.trace_transport && index < io.conns.len_linear() && protocol != "cache" {
@@ -554,7 +567,7 @@ pub fn Io.job_end(mut io: Io, j: u32) needs { std.sys.Fs, std.sys.Net, std.sys.P
     io.job_free(j)
 }
 
-priv fn Io.job_redirect(mut io: Io, j: u32, status: u16, location: str, reason: str, headers: Vec<Header>, protocol: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+priv fn Io.job_redirect(mut io: Io, j: u32, status: u16, location: str, reason: str, headers: Vec<Header>, protocol: str, move wire: Option<WireHeaders>) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
     let ji = j.to_u64()
     io.jobs[ji].hops += 1
     if io.jobs[ji].hops > io.config.max_redirects { io.job_fail(j, .TooManyRedirects, "the server redirected more than ${io.config.max_redirects} times"); return }
@@ -594,7 +607,7 @@ priv fn Io.job_redirect(mut io: Io, j: u32, status: u16, location: str, reason: 
             cors: io.jobs[ji].cors, end_ns: io.jobs[ji].end_ns }
         let head = Head {
             status, status_text: net.own(reason), url: io.jobs[ji].url.text.clone(), headers: headers.clone()
-            redirected: io.jobs[ji].hops > 1, protocol: net.own(protocol), hop: [move next_req], cookies: io.jobs[ji].cookies
+            redirected: io.jobs[ji].hops > 1, protocol: net.own(protocol), hop: [move next_req], wire: move wire, cookies: io.jobs[ji].cookies
         }
         io.emit(.Head { id: io.jobs[ji].id, head: move head })
         io.job_free(j)
