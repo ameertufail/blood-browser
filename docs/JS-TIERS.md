@@ -98,10 +98,19 @@ routines, without a reset. Three successive publication failures stop
 compilation in that heap until a new generation.
 
 The driver compares generations before entry and forgets targets, descriptors,
-stubs, decoded words and trials on a change. Formerly published functions
+stubs, blind-call bits and trials on a change. Formerly published functions
 are one event from reheating. A refused function stops requesting compilation:
 only a published function gets HEAT_DONE. A thread without the owner's
 nonzero generation cannot publish or enter.
+
+On Linux, after unlinking a function, the driver can return its private
+whole pages with MADV_DONTNEED. The owner records the exact entry offset
+and whole-page count only after sealing a linked body. Two such bodies
+cannot start on the same page. Discard requires the same idle owner,
+live generation and exact recorded entry. It does not change permissions,
+rewind the allocator or reuse a virtual address. Shared edges, stubs and
+realm routines stay until reset. Generated calls reload the live target;
+no return into the discarded body is pending at this boundary.
 
 A process that begins another page or job (`cdp_page`, `worker_main`) resets the
 arena too, so that no code of another browser context stays mapped. Navigation
@@ -132,7 +141,7 @@ handoff to the driver leaves a live frame and returns EMPTY. This
 internal sentinel cannot be a JavaScript value, not even undefined:
 hot and full returns, promise suspension and yield reject it as an
 activation result when the tier is enabled. A side exit uses the
-predecoded operands or gives the PC back to the interpreter. Actual
+operands at that PC or gives the PC back to the interpreter. Actual
 throws pass through the original unwind_frames handler search. Coverage
 recording uses ordinary dispatch. Interpreter-only and cold cases include
 resumable functions, cross-realm activations and switch tables. Merely
@@ -171,7 +180,7 @@ calls `forget_tier` for this heap. Even retained callers must warm up again.
 This discards the PC targets, call descriptors, trials, shared routines
 and built-in identities, without resetting another heap's arena. Clear the
 lookup table too: top-level names use unit numbers, not a shape epoch.
-Clear decoded instructions with the target table, and reset the
+Clear blind-call bits with the target table, and reset the
 function heat and both birth words even for a closure never compiled.
 
 No collector can run in the launcher. On leaving it, the driver restores
@@ -259,7 +268,7 @@ The constants TW_*, TF_* and TD_* in tier_driver.blood name them.
 | 1, 2 and 42, 43 | inner and outer deferred handler: owner depth and PC+1, saved environment. The outer pair is used only while the inner one is |
 | 3 to 7 | relative frame depth, stack top, stack limit, handler depth, global |
 | 8, 9, 10 | call mode, native calls, native returns |
-| 11, 12, 13 | entry base, entry target, exit PC |
+| 11, 12, 13 | entry base, entry target (return value on RET, native window on 0x81), exit PC |
 | 14, 15 | epoch, realm |
 | 16, 17, 32 | call stub, return stub, launcher generation |
 | 18, 19 | bump and its end |
@@ -392,7 +401,7 @@ nothing above. `poison=1` in BLOOD_JS_TIER makes the launcher copy the arguments
 addresses, so code that still expects an argument there faults. Both differential harnesses set it, and fail if no
 compiled code ran.
 
-The regions of the control row end where the last compiled function needed them. A function number or bytecode position
+The regions of the control row can be shorter than the full program. A function number or bytecode position
 that does not come from code that just ran is compared with TW_FUNCS or TW_TARGETS before it is an index: `descriptor`
 and `target_word` in the driver, both stubs, and `selfhost_published`.
 

@@ -200,6 +200,7 @@ priv fn mark_blind(mut bits:Vec<u64>,pc:u32) {
 
 /// Take back the addresses of one function.
 priv fn unpublish(mut rt:Runtime,n:u32) needs { jsjit.RunGenerated } {
+    let body = tier_target(rt,rt.funcs[n].start)
     for pc in rt.funcs[n].start..rt.funcs[n].end {
         let ix = target_index(rt.tier[ROW_CONTROL],pc)
         rt.tier[ROW_CONTROL][ix] = 0
@@ -209,6 +210,9 @@ priv fn unpublish(mut rt:Runtime,n:u32) needs { jsjit.RunGenerated } {
     }
     let at = rt.tier[ROW_CONTROL][rt.tier[ROW_CONTROL][TW_FUNCS_AT]+n.to_u64()]
     for i in 0..TD_WORDS { rt.tier[ROW_CONTROL][at+i] = 0 }
+    // Script-to-script transfers always follow the current target
+    // table. No continuation holds a native return address here.
+    jsjit.RunGenerated.discard(rt.tier[ROW_CONTROL][TW_GENERATION],body)
 }
 
 /// The entry, call and return stubs, once per generation.
@@ -354,8 +358,9 @@ priv fn publish_function(mut rt:Runtime, f:Func, trace:bool, n:u32) -> (Baseline
 }
 
 /// Drop every native address and what was counted for it. Functions that
-/// had code are one event from compiling again. Only a reset reuses addresses.
-pub fn forget_tier(mut rt:Runtime) {
+/// had code are one event from compiling again. Surrender private
+/// pages where possible; only an arena reset reuses the addresses.
+pub fn forget_tier(mut rt:Runtime) needs { jsjit.RunGenerated } {
     if rt.tier.is_empty() { return }
     // Before recycling any function or bytecode numbers, invalidate
     // both compiled callers and observations that could name them.
@@ -373,12 +378,15 @@ pub fn forget_tier(mut rt:Runtime) {
 }
 
 /// Arena reset alone changes no bytecode or function identity.
-priv fn forget_addresses(mut rt:Runtime) {
+priv fn forget_addresses(mut rt:Runtime) needs { jsjit.RunGenerated } {
     if rt.tier.is_empty() { return }
     rt.tier[ROW_CONTROL][TW_ATTEMPTS] = tier_attempts(rt)
+    let age = rt.tier[ROW_CONTROL][TW_GENERATION]
+    let same = age != 0 && age == jsjit.RunGenerated.generation()
     rt.tier[ROW_CONTROL][TW_LAUNCHER] = 0
     for i in 0..rt.funcs.len() {
         if rt.funcs[i].heat == HEAT_DONE {
+            if same { jsjit.RunGenerated.discard(age,tier_target(rt,rt.funcs[i].start)) }
             rt.funcs[i].heat = 1
         }
     }
@@ -522,7 +530,7 @@ priv fn tier_current(mut rt:Runtime) -> bool needs { jsjit.RunGenerated } {
 }
 
 @cold
-priv fn renew_tier(mut rt:Runtime,now:u64,policy:u64) {
+priv fn renew_tier(mut rt:Runtime,now:u64,policy:u64) needs { jsjit.RunGenerated } {
     forget_tier(mut rt)
     rt.tier[ROW_CONTROL][TW_FAILURES] = 0
     rt.tier[ROW_CONTROL][TW_POLICY] = policy
