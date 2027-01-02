@@ -1,0 +1,90 @@
+namespace app
+
+/// What clients are sent when the page runs `script`.
+priv fn binding_events(mut c: Cdp, mut p: web.Page, script: str) -> str needs { jsjit.RunGenerated } {
+    c.tx.clear()
+    let _ = value_reply(mut c, mut p, script)
+    runtime_events(mut c, mut p)
+    std.text.from_utf8_lossy(c.tx)
+}
+
+test "Runtime.bindingCalled goes to the session that added the binding, without Runtime.enable" {
+    provide { jsjit.RunGenerated.Off } {
+    let c = runtime_test_cdp()
+    c.sess.push(PageSess { ix: 1, sid: "one" })
+    c.sess.push(PageSess { ix: 2, sid: "two" })
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    p.host.tools.on = true
+    let _ = p.set_content("<p>ok</p>", "about:blank")
+    let named = std.json.Value.parse(r#"{"name":"tell"}"#)?
+
+    let _ = runtime_command(mut c, mut p, 1, 1, "Runtime.addBinding", named.clone())?
+    let sent = binding_events(mut c, mut p, "tell('a')")
+    assert sent.contains(r#""method":"Runtime.bindingCalled","params":{"name":"tell","payload":"a","executionContextId":1}"#)
+    assert sent.contains(r#""one""#) && !sent.contains(r#""two""#)
+
+    // Runtime.enable alone doesn't subscribe, and Runtime.disable doesn't unsubscribe.
+    let _ = runtime_command(mut c, mut p, 2, 2, "Runtime.enable", .Null)?
+    let _ = runtime_command(mut c, mut p, 1, 3, "Runtime.enable", .Null)?
+    let _ = runtime_command(mut c, mut p, 1, 4, "Runtime.disable", .Null)?
+    let sent = binding_events(mut c, mut p, "tell('b')")
+    assert sent.contains(r#""payload":"b""#) && sent.contains(r#""one""#) && !sent.contains(r#""two""#)
+
+    // Adding it again doesn't tell a session twice.
+    let _ = runtime_command(mut c, mut p, 1, 5, "Runtime.addBinding", named.clone())?
+    assert binding_events(mut c, mut p, "tell('c')").split("Runtime.bindingCalled").len() == 2
+    }
+}
+
+test "Runtime.removeBinding ends the calls for its own session only" {
+    provide { jsjit.RunGenerated.Off } {
+    let c = runtime_test_cdp()
+    c.sess.push(PageSess { ix: 1, sid: "one" })
+    c.sess.push(PageSess { ix: 2, sid: "two" })
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    p.host.tools.on = true
+    let _ = p.set_content("<p>ok</p>", "about:blank")
+    let named = std.json.Value.parse(r#"{"name":"tell"}"#)?
+
+    for session in [1u32, 2u32] { let _ = runtime_command(mut c, mut p, session, 1, "Runtime.addBinding", named.clone())? }
+    let sent = binding_events(mut c, mut p, "tell('a')")
+    assert sent.contains(r#""one""#) && sent.contains(r#""two""#)
+
+    let _ = runtime_command(mut c, mut p, 1, 2, "Runtime.removeBinding", named.clone())?
+    let sent = binding_events(mut c, mut p, "tell('b')")
+    assert sent.contains(r#""payload":"b""#) && !sent.contains(r#""one""#) && sent.contains(r#""two""#)
+    // Documents to come still get it for the other session.
+    assert c.bindings.len() == 1 && p.host.tools.bindings.len() == 1
+
+    // The function stays in the page after the last session has left it, but nobody hears of it.
+    let _ = runtime_command(mut c, mut p, 2, 3, "Runtime.removeBinding", named)?
+    assert c.bindings.is_empty() && p.host.tools.bindings.is_empty()
+    assert !binding_events(mut c, mut p, "tell('c')").contains("bindingCalled")
+    assert value_reply(mut c, mut p, "typeof tell") == r#"{"result":{"type":"string","value":"function"}}"#
+    }
+}
+
+test "a worker's binding calls go to the worker's sessions" {
+    provide { jsjit.RunGenerated.Off } {
+    let c = runtime_test_cdp()
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    p.host.tools.on = true
+    let _ = p.set_content("<p>ok</p>", "about:blank")
+    // The page's heap stands for the worker's; only the frame record affects where events go.
+    c.frames.clear()
+    c.frames.push(FrameRec { doc: 9, id: "target", loader: "first", url: "about:blank" })
+    c.frames.push(FrameRec { doc: 0, id: "child", loader: "child", parent: 0, worker: 1 })
+    c.worlds.clear()
+    c.worlds.push(World { id: 1, frame: 1, name: "", main: true })
+    c.sess.push(PageSess { ix: 1, sid: "page" })
+    c.sess.push(PageSess { ix: 2, sid: "worker", worker: 1 })
+    let named = std.json.Value.parse(r#"{"name":"tell","executionContextId":1}"#)?
+    c.home = 1
+    for session in [1u32, 2u32] { let _ = runtime_command(mut c, mut p, session, 1, "Runtime.addBinding", named.clone())? }
+    let sent = binding_events(mut c, mut p, "tell('a')")
+    assert sent.contains(r#""payload":"a""#) && sent.contains(r#""worker""#) && !sent.contains(r#""page""#)
+    }
+}
