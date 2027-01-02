@@ -239,12 +239,13 @@ priv fn overflow_box(v: View, b: u32) -> RBox {
 
 /// Apply the overflow clips between `b` and `base`, the box whose transform or layer the canvas is
 /// in. They follow containing blocks, so a fixed box escapes a clip its static ancestors have.
-priv fn clip_chain(mut p: Painter, v: View, b: u32, base_box: u32) {
+/// Without `overflow` only `clip: rect()` counts, which holds for all descendants.
+priv fn clip_chain(mut p: Painter, v: View, b: u32, base_box: u32, overflow: bool = true) {
     if b == base_box { return }
     let at = v.tree.boxes[b].origin
     let steps: u32 = 0
     while at != NONE && steps < MAX_DEPTH {
-        if clips(v, at) { clip_box(mut p, overflow_box(v, at)) }
+        if overflow && clips(v, at) { clip_box(mut p, overflow_box(v, at)) }
         if at != base_box { let _ = positioned_clip(mut p,v,at) }
         if at == base_box { return }
         at = v.tree.boxes[at].origin
@@ -274,8 +275,13 @@ priv fn paint_item(mut p: Painter, mut db: fonts.FontDb, v: View, ix: u32, base_
             for i in group.flat..group.before { paint_item(mut p,mut db,v,v.scene.items[ix].kids[i],base_box) }
         }
         save(mut p)
-        clip_chain(mut p, v, b, base_box)
-        paint_effects(mut p, mut db, v, ix)
+        // A layer has the clips around it, unless a box inside escapes them: then each box brings its own.
+        // A mask or `clip-path` is clipped as a whole, with what escapes.
+        let escaped = v.scene.items[ix].escaped
+        let s = style(v, b)
+        let apart = escaped && s.clip_path.is_empty() && !has_mask(s)
+        clip_chain(mut p, v, b, base_box, !apart)
+        paint_effects(mut p, mut db, v, ix, if escaped { base_box } else { b }, apart)
         restore(mut p)
         if depth is .Some(group) && group.preserve {
             for i in group.before..v.scene.items[ix].kids.len() { paint_item(mut p,mut db,v,v.scene.items[ix].kids[i],base_box) }
@@ -291,7 +297,8 @@ priv fn paint_item(mut p: Painter, mut db: fonts.FontDb, v: View, ix: u32, base_
     p.depth -= 1
 }
 
-priv fn paint_effects(mut p: Painter, mut db: fonts.FontDb, v: View, ix: u32) {
+/// `base_box` and `chain` are those of `paint_item_body`, for what is inside the item.
+priv fn paint_effects(mut p: Painter, mut db: fonts.FontDb, v: View, ix: u32, base_box: u32, chain: bool) {
     let b = v.scene.items[ix].box
     let s = style(v, b)
     let r = border_box(v, b)
@@ -300,7 +307,7 @@ priv fn paint_effects(mut p: Painter, mut db: fonts.FontDb, v: View, ix: u32) {
     if turned_away(v,ix,r) { return }
     if v.scene.projections.lookup(ix) is .Some(q) {
         if q.m[6] != 0.0 || q.m[7] != 0.0 {
-            paint_projection(mut p,mut db,v,ix,r,q)
+            paint_projection(mut p,mut db,v,ix,r,q,base_box,chain)
             return
         }
         // Depth alone doesn't require an offscreen surface when every
@@ -315,10 +322,10 @@ priv fn paint_effects(mut p: Painter, mut db: fonts.FontDb, v: View, ix: u32) {
         if invert(m).is_none() { return }
         concat(mut p, m)
     }
-    paint_plane(mut p,mut db,v,ix,r)
+    paint_plane(mut p,mut db,v,ix,r,base_box,chain)
 }
 
-priv fn paint_plane(mut p: Painter, mut db: fonts.FontDb, v: View, ix: u32,r:base.Rect) {
+priv fn paint_plane(mut p: Painter, mut db: fonts.FontDb, v: View, ix: u32,r:base.Rect, base_box: u32, chain: bool) {
     let b = v.scene.items[ix].box
     let s = style(v,b)
     if s.opacity <= 0.0 { return }
@@ -351,7 +358,7 @@ priv fn paint_plane(mut p: Painter, mut db: fonts.FontDb, v: View, ix: u32,r:bas
         p.c.push_layer(1.0, .SrcOver, filters_of(p,v,s.filters,r))
         p.cull = grow(cull, filter_reach(s))
     }
-    paint_item_body(mut p, mut db, v, ix, b, false)
+    paint_item_body(mut p, mut db, v, ix, base_box, chain)
     if filtered {
         p.c.pop_layer()
         p.cull = cull

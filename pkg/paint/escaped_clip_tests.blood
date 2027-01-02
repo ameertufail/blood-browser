@@ -1,0 +1,98 @@
+namespace paint
+
+/// `outer` holds `inner`, which holds `menu`, in a positioned body whose content starts at y = 40.
+priv fn nested_shot(outer: str, inner: str, menu: str, tail: str = "display:none") -> raster.Bitmap {
+    let d = dom.Document.new()
+    let root = d.create_element("html")
+    let body = d.create_element("body")
+    let a = d.create_element("div")
+    let b = d.create_element("div")
+    let c = d.create_element("div")
+    let t = d.create_element("div")
+    d.append(d.root,root)
+    d.append(root,body)
+    d.append(body,a)
+    d.append(a,b)
+    d.append(b,c)
+    d.append(b,t)
+    d.set_attr(body,base.atom.STYLE,"display:block;margin:0;padding-top:40px;position:relative")
+    d.set_attr(a,base.atom.STYLE,"display:block;height:40px;$outer")
+    d.set_attr(b,base.atom.STYLE,"display:block;$inner")
+    d.set_attr(c,base.atom.STYLE,"display:block;width:80px;height:80px;background:blue;$menu")
+    d.set_attr(t,base.atom.STYLE,"display:block;height:60px;background:red;$tail")
+    let e = css.Engine.new(css.Media { width:100.0,height:100.0 })
+    let st = e.style_all(mut d)
+    let db = fonts.FontDb.new()
+    let tree = layout.run(d,st,mut db,Map.new(),layout.Options { viewport:base.Size { w:100.0,h:100.0 } })
+    render(tree,d,st,mut db,Images.new(),Options { clip:rect(0.0,0.0,100.0,100.0) })
+}
+
+priv fn is_blue(c: base.Color) -> bool { c.b == 255 && c.r < 40 && c.g < 40 }
+
+test "a layer inside an overflow clip leaves a box alone whose containing block is outside" {
+    for effect in ["isolation:isolate","opacity:.9","mix-blend-mode:multiply","isolation:isolate;display:inline","opacity:.9;display:inline"] {
+        for clip in ["overflow:hidden","overflow:auto","overflow:clip","overflow:hidden;border-radius:20px"] {
+            for place in ["position:absolute;top:0","position:fixed;top:0"] {
+                let bm = nested_shot(clip,effect,place)
+                assert is_blue(pixel(bm,5,5))
+                assert is_blue(pixel(bm,5,70))
+                assert pixel(bm,5,90) == base.WHITE
+            }
+        }
+    }
+    // A fixed box also escapes a clip that contains absolute ones.
+    assert is_blue(pixel(nested_shot("overflow:hidden;position:relative","isolation:isolate","position:fixed;top:0"),5,5))
+    assert pixel(nested_shot("overflow:hidden;position:relative","isolation:isolate","position:absolute;top:-40px"),5,5) == base.WHITE
+}
+
+test "the other content of a layer with an escaped box keeps its overflow clip" {
+    for tail in ["","position:relative","position:relative;opacity:.99"] {
+        for effect in ["isolation:isolate","opacity:.99"] {
+            let bm = nested_shot("overflow:hidden",effect,"position:absolute;top:0;left:-60px",tail)
+            assert is_blue(pixel(bm,5,5))
+            assert pixel(bm,70,50).r > 240 && pixel(bm,70,50).b < 20
+            assert pixel(bm,70,90) == base.WHITE
+        }
+    }
+}
+
+test "a filter, mask, clip-path or transform is clipped with everything inside it" {
+    for effect in ["filter:opacity(.9)","transform:translate(0)","clip-path:inset(0)","mask-image:linear-gradient(black,black)","isolation:isolate;clip-path:inset(0)"] {
+        // Its own box covers the page, so only the overflow clip can hide the top.
+        let bm = nested_shot("overflow:hidden","$effect;margin-top:-40px;height:100px","position:absolute;top:0")
+        assert pixel(bm,5,5) == base.WHITE
+        assert is_blue(pixel(bm,5,70))
+        assert pixel(bm,5,90) == base.WHITE
+    }
+}
+
+test "clip: rect() holds for a fixed box inside a layer" {
+    let bm = nested_shot("position:absolute;top:0;left:0;width:100px;height:100px;clip:rect(40px,100px,100px,0)","isolation:isolate","position:fixed;top:0;left:0")
+    assert pixel(bm,5,5) == base.WHITE
+    assert is_blue(pixel(bm,5,70))
+}
+
+test "clips around a transform don't apply again inside it to a box that skips a layer" {
+    let d = dom.Document.new()
+    let up = d.create_element("html")
+    d.append(d.root,up)
+    let layer = up
+    for rule in ["overflow:hidden;width:50px;height:100px","transform:translateX(-100px);margin-left:100px;width:50px;height:100px","","position:absolute;top:0;left:0;width:50px;height:80px;background:blue"] {
+        let n = d.create_element("div")
+        d.append(up,n)
+        d.set_attr(n,base.atom.STYLE,"display:block;$rule")
+        if rule == "" { layer = n }
+        up = n
+    }
+    let e = css.Engine.new(css.Media { width:100.0,height:100.0 })
+    let db = fonts.FontDb.new()
+    for effect in ["isolation:isolate","opacity:.9","clip-path:inset(0 0 -80px 0)"] {
+        d.set_attr(layer,base.atom.STYLE,"display:block;$effect")
+        let st = e.style_all(mut d)
+        let tree = layout.run(d,st,mut db,Map.new(),layout.Options { viewport:base.Size { w:100.0,h:100.0 } })
+        let bm = render(tree,d,st,mut db,Images.new(),Options { clip:rect(0.0,0.0,100.0,100.0) })
+        assert is_blue(pixel(bm,5,5))
+        assert is_blue(pixel(bm,45,70))
+        assert pixel(bm,70,50) == base.WHITE
+    }
+}

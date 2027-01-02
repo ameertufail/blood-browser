@@ -25,6 +25,8 @@ priv struct Item {
     changes_canvas: bool
     /// Blend descendants sample only this stacking context's backdrop.
     blend_backdrop: bool = false
+    /// A box inside has its containing block outside, so an `overflow` clip around this item may not hold for it.
+    escaped: bool = false
     /// The items inside a context, sorted: negative `z` first, then document order.
     kids: Vec<u32>
     /// Where an inline item's fragments are.
@@ -162,6 +164,7 @@ priv fn build(tree: layout.Tree, doc: dom.Document, st: css.Styles) -> Scene {
     stack_items(tree, doc, st, mut sc)
     index_inline_items(tree, mut sc)
     plan_depth(mut sc,tree,st)
+    find_escaped(tree, st, mut sc)
     measure_ink(tree, doc, st, mut sc)
     sc
 }
@@ -311,6 +314,33 @@ priv fn index_inline_items(tree: layout.Tree, mut sc: Scene) {
                     sc.items[ix].frags.push(FragAt { block: b, line: l, frag: f })
                 }
             }
+        }
+    }
+}
+
+/// Mark the items that change the canvas without being a containing block of everything inside them.
+priv fn find_escaped(tree: layout.Tree, st: css.Styles, mut sc: Scene) {
+    let any = false
+    for it in sc.items { if it.changes_canvas { any = true } }
+    if !any { return }
+    for i in 0..sc.order.len() {
+        let b = sc.order[i]
+        let to = tree.boxes[b].origin
+        let at = tree.boxes[b].parent
+        // Most boxes hang off their parent. Plain inline content hangs off its block, and nothing hangs off it.
+        if at == to || tree.boxes[b].kind is .Text | .Break | .WordBreak { continue }
+        if tree.boxes[b].kind is .Inline && sc.items[sc.layer[b]].box != b { continue }
+        while at != NONE && at != to {
+            let ix = sc.layer[at]
+            if sc.items[ix].box == at && sc.items[ix].changes_canvas {
+                let s: view css.ComputedStyle = used_style(sc,st,tree.boxes[at].style)
+                // Inside a transform the canvas has other coordinates than the clips around it, and a filter
+                // has to see what they cut off.
+                let whole = sc.spatial.contains(ix) || !s.filters.is_empty() || !s.backdrop_filters.is_empty()
+                    || !s.transform.is_empty() && !(tree.boxes[at].kind is .Inline)
+                if !whole { sc.items[ix].escaped = true }
+            }
+            at = tree.boxes[at].parent
         }
     }
 }

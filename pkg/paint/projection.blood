@@ -88,7 +88,7 @@ priv fn warp(src:raster.Bitmap,s:base.Rect,d:base.Rect,k:f32,m:[f32;9],w:u32,h:u
     move out
 }
 
-priv fn paint_projection(mut p:Painter,mut db:fonts.FontDb,v:View,ix:u32,r:base.Rect,q:Projection) {
+priv fn paint_projection(mut p:Painter,mut db:fonts.FontDb,v:View,ix:u32,r:base.Rect,q:Projection,base_box:u32,chain:bool) {
     let .Some(inv) = plane_inverse(q.m) else { return }
     let k = clamp3(scale_of(p.m),0.125,8.0)
     let src = snap(grow(q.src,2.0/k),k)
@@ -109,7 +109,7 @@ priv fn paint_projection(mut p:Painter,mut db:fonts.FontDb,v:View,ix:u32,r:base.
     p.m = scaling(k,k).mul(translate(-src.x,-src.y))
     p.c.concat(p.m)
     p.cull = src
-    paint_plane(mut p,mut db,v,ix,r)
+    paint_plane(mut p,mut db,v,ix,r,base_box,chain)
     let layer = std.mem.replace(mut p.c,move old)
     p.m = before.m
     p.cull = before.cull
