@@ -131,6 +131,16 @@ priv fn changed_at(mut d: Document, node: base.NodeId, part: u32) {
     d.places.push(Place { node, part })
 }
 
+/// A `style` attribute that a script wrote through `element.style`, where the text rounds numbers.
+priv struct ExactStyle {
+    /// The attribute's text. With another one this no longer holds.
+    text: str
+    /// The longhands with rounded numbers, with all digits.
+    exact: str
+    /// The next write of the attribute changes the numbers, whatever its text.
+    pending: bool = false
+}
+
 pub struct Document {
     /// Modal dialogs and popovers paint in order of entry, not DOM order.
     /// Keyed by node index, with the document version on entry as the rank.
@@ -202,6 +212,8 @@ pub struct Document {
     priv form_end: u32 = 0
     /// Elements whose `style` attribute a policy keeps from counting.
     pub unstyled: Set<u32> = Set.new()
+    /// By element: see `exact_style`.
+    priv exact_styles: Map<u32, ExactStyle> = Map.new()
     /// Inputs that a script made `indeterminate`, by index. It shows only while they are checkboxes.
     pub mixed: Set<u32> = Set.new()
     /// Small direct-mapped cache of parsed `class` attribute token lists, lazily initialized.
@@ -452,6 +464,31 @@ priv fn cached_tokens(mut d: Document, s: str) -> Vec<base.Atom> {
     list
 }
 
+/// The longhands that the text of the `style` attribute of `n` rounds, with all digits; "" for none.
+pub fn Document.exact_style(d: Document, n: base.NodeId) -> view str {
+    if !d.exact_styles.is_empty() && d.exact_styles.get_view(n.ix) is .Some(x) { return x.exact }
+    ""
+}
+/// Say what `exact_style` is from the next write of the attribute on, which has to be `text`.
+pub fn Document.set_exact_style(mut d: Document, n: base.NodeId, text: str, move exact: str) {
+    if exact.is_empty() && (d.exact_styles.is_empty() || !d.exact_styles.contains(n.ix)) { return }
+    let pending = d.exact_style(n) != exact
+    d.exact_styles.insert(n.ix, ExactStyle { text: base.own(text), exact: move exact, pending })
+}
+/// Before the `style` attribute of `n` becomes `value`: whether the same text stands for other numbers now.
+priv fn restyled_exactly(mut d: Document, n: base.NodeId, value: str) -> bool {
+    if d.exact_styles.is_empty() { return false }
+    let .Some(x) = d.exact_styles.get_cloned(n.ix) else { return false }
+    if x.text != value { let _ = d.exact_styles.remove(n.ix); return false }
+    if !x.pending { return false }
+    x.pending = false
+    d.exact_styles.insert(n.ix, move x)
+    d.attr(n, base.atom.STYLE) is .Some(was) && was == value
+}
+priv fn copy_exact_style(mut d: Document, n: base.NodeId, move x: Option<ExactStyle>) {
+    if move x is .Some(one) { d.exact_styles.insert(n.ix, move one) }
+}
+
 /// Add or change an attribute. Every write goes through here so `id`, `classes`, `version` and
 /// the mutation log stay right.
 pub fn Document.set_attr(mut d: Document, n: base.NodeId, name: base.Atom, value: str) {
@@ -478,9 +515,11 @@ pub fn Document.set_attr_in_owned(mut d: Document, n: base.NodeId, name: base.At
         if d.nodes[n.ix].attrs[i].name == name && d.nodes[n.ix].attrs[i].ns == ns && d.nodes[n.ix].attrs[i].uri == space.uri { at = .Some(i); break }
     }
     if ns is .None && (name != base.atom.SELECTED || at.is_none()) { index_attr(mut d, n, name, value) }
+    let exact = name == base.atom.STYLE && ns is .None && restyled_exactly(mut d, n, value)
     if at is .Some(i) {
         let was = std.mem.replace(mut d.nodes[n.ix].attrs[i].value, move value)
-        if d.log_mutations { old = .Some(move was) }
+        // An equal old text would say that nothing changed.
+        if d.log_mutations && !exact { old = .Some(move was) }
     } else {
         d.nodes[n.ix].attrs.push(Attr { name, value: move value, ns, prefix, uri: space.uri })
     }
@@ -509,9 +548,10 @@ pub fn Document.set_attr_plain_owned(mut d: Document, n: base.NodeId, name: base
     if name == base.atom.FORM && ns is .None && !d.parser_forms.is_empty() { let _ = d.parser_forms.remove(n.ix) }
     let plain = ns is .None
     if plain && (name != base.atom.SELECTED || at.is_none()) { index_attr(mut d, n, name, value) }
+    let exact = name == base.atom.STYLE && plain && restyled_exactly(mut d, n, value)
     if at is .Some(i) {
         let was = std.mem.replace(mut d.nodes[n.ix].attrs[i].value, move value)
-        if d.log_mutations { old = .Some(move was) }
+        if d.log_mutations && !exact { old = .Some(move was) }
     } else {
         d.nodes[n.ix].attrs.push(Attr { name, value: move value })
     }
@@ -538,6 +578,7 @@ pub fn Document.remove_attr_in(mut d: Document, n: base.NodeId, name: base.Atom,
             if ns is .None { index_attr(mut d, n, name, "", false) }
             d.version += 1
             if name == base.atom.STYLE && ns is .None {
+                if !d.exact_styles.is_empty() { let _ = d.exact_styles.remove(n.ix) }
                 d.inline_version = d.version
                 d.inline_target = n
             }

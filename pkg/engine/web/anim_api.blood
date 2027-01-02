@@ -625,10 +625,10 @@ pub fn Animation_commit_styles(mut rt: js.Runtime, this: Handle) needs { jsjit.R
     rt.host.cssom.committing = NO_SLOT
     rt.host.cssom.anims[a].replaced = was
     rt.host.cssom.motion_dirty = true
-    let decls = css.Decls.parse(match rt.host.doc.attr(n, base.atom.STYLE) { .Some(t) => base.own(t), .None => "" })
+    let decls = css.inline_decls(rt.host.doc, n)
     let any = false
     for v in values { if decls.set(v.0, v.1, false) { any = true } }
-    if any { hook_change_attribute(mut rt, n, base.atom.STYLE, .Some(decls.serialize())) }
+    if any { write_inline_style(mut rt, n, decls) }
 }
 
 // -- Timing -----------------------------------------------------------------------------------------------------

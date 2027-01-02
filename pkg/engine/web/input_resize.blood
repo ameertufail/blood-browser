@@ -37,9 +37,9 @@ priv fn resize_corner(mut h: Host, n: base.NodeId, p: base.Point) -> Option<Sizi
 
 priv fn resize_to(mut rt: js.Runtime, s: Sizing, p: base.Point) {
     if !connected(rt.host.doc, s.node) { return }
-    let decls = css.Decls.parse(attr_or_empty(rt.host.doc, s.node, base.atom.STYLE))
+    let decls = css.inline_decls(rt.host.doc, s.node)
     let dx = if s.left { s.from.x - p.x } else { p.x - s.from.x }
     if s.across { let _ = decls.set("width", "${std.f32.max(0.0, s.w + dx)}px", false) }
     if s.down { let _ = decls.set("height", "${std.f32.max(0.0, s.h + p.y - s.from.y)}px", false) }
-    hook_change_attribute(mut rt, s.node, base.atom.STYLE, .Some(decls.serialize()))
+    write_inline_style(mut rt, s.node, decls)
 }
