@@ -53,3 +53,102 @@ test "built-in sheet reuse preserves UA rules without leaking author CSS" {
     }
     }
 }
+
+test "trace_out option enables timings without forcing json and validates paths" {
+    provide { std.sys.Host } {
+        let b = parse_batch(.Markdown, ["markdown", "example.test", "--trace-out", "trace.json"])?
+        assert b.trace_out == "trace.json" && b.job.timings && !b.json
+        let bad_dash: Option<Batch> = try parse_batch(.Markdown, ["markdown", "example.test", "--trace-out", "-"])
+        assert bad_dash.is_none()
+        let bad_multi: Option<Batch> = try parse_batch(.Markdown, ["markdown", "a.test", "b.test", "--trace-out", "trace.json"])
+        assert bad_multi.is_none()
+        let ok_multi = parse_batch(.Markdown, ["markdown", "a.test", "b.test", "--trace-out", "trace-{n}.json"])?
+        assert ok_multi.trace_out == "trace-{n}.json" && ok_multi.job.timings
+    }
+}
+
+test "trace_out exports valid Chrome Trace Event JSON from render timings" {
+    provide { jsjit.RunGenerated.Off } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("browser-trace-out")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let out_path = tmp.join("page.md")?
+        let trace_path = tmp.join("trace.json")?
+        let b = parse_batch(.Markdown, ["markdown", "https://example.test", "--html", "<p>hello trace</p>", "-o", out_path.clone(), "--trace-out", trace_path.clone()])?
+        let r = render(b.job)
+        assert r.ok()
+        let code = emit(b, 1, move r)?
+        assert code == 0
+        let raw = std.sys.Fs.read(trace_path)?
+        let text = std.text.from_utf8_slice(raw)?
+        let doc = std.json.decode_value_bytes(text, 16)?
+        assert doc.is_object()
+        let events = j_at(doc, "traceEvents")
+        assert events.is_array() && events.len() > 0
+        assert text.contains("\"name\":\"total\"") && text.contains("\"ph\":\"X\"")
+    }
+    }
+}
+
+test "trace_out rejects aliases and collisions across page numbers" {
+    provide { std.sys.Host } {
+        let alias: Option<Batch> = try parse_batch(.Markdown, ["markdown", "a.test", "-o", "page", "--trace-out", "./page"])
+        assert alias.is_none()
+        // Trace 2 and output 1 both expand to page12.
+        let cross: Option<Batch> = try parse_batch(.Markdown, ["markdown", "a.test", "b.test", "-o", "page{n}2", "--trace-out", "page1{n}"])
+        assert cross.is_none()
+    }
+}
+
+test "trace_out reports overlapping metrics without synthesizing spans" {
+    let text = trace_events_json(Output { timings: [
+        Timing { stage: "font scan span", us: 80 },
+        Timing { stage: "turn.1.load", us: 90 },
+        Timing { stage: "total", us: 100 }
+    ] })
+    assert text.contains("\"us\":80") && text.contains("\"us\":90")
+    assert text.contains("\"dur\":100") && text.split("\"dur\":").len() == 2
+}
+
+test "trace_out keeps private timings out of JSON unless requested" {
+    provide { jsjit.RunGenerated.Off } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("browser-trace-json")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("result")?
+        for flag in ["--json", "--timings"] {
+            let b = parse_batch(.Markdown, ["markdown", "a.test", "--html", "<p>hello</p>", flag.clone(), "-o", path.clone(), "--trace-out", tmp.join("trace")?])?
+            assert emit(b, 1, render(b.job))? == 0
+            let body = std.sys.Fs.read_text(path)?
+            assert body.contains("\"timings\"") == (flag == "--timings")
+        }
+    }
+    }
+}
+
+test "trace_out write failure preserves successful output and failed page JSON" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("browser-trace-error")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("result")?
+        let trace = tmp.join("missing/trace")?
+        let b = parse_batch(.Markdown, ["markdown", "a.test", "-o", path.clone(), "--trace-out", trace.clone()])?
+        assert emit(b, 1, Output { body: b"hello" })? == 3
+        assert std.sys.Fs.read_text(path)? == "hello"
+        let j = parse_batch(.Markdown, ["markdown", "a.test", "--json", "-o", path.clone(), "--trace-out", trace])?
+        assert emit(j, 1, Output.failed(.Timeout, "deadline"))? == 5
+        assert std.sys.Fs.read_text(path)?.contains("\"timeout\"")
+    }
+}
+
+test "trace_out write failure does not abort a stdout batch" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("browser-trace-batch")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = parse_batch(.Markdown, ["markdown", "a.test", "b.test", "--trace-out", tmp.join("missing/trace-{n}")?])?
+        assert b.output == "-" && b.json
+        let first = emit_batch(b, 1, Output.failed(.Script, "script failed"))?
+        let second = emit_batch(b, 2, Output { content_type: "text/plain", body: b"hello" })?
+        assert first == 6 && second == 3
+    }
+}
