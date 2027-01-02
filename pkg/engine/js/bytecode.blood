@@ -91,6 +91,29 @@ pub struct Site {
     pub inline_offset: u16 = 0
     /// Among the epoch-guarded entries: bits 0..4 are accessor pairs, bits 4..8 are own offsets.
     pub accessors: u8 = 0
+    /// Compilation hint only: candidate index (0..3, 4 = inherited)
+    /// and a five-bit majority vote, in the last byte of the site.
+    pub preference: u8 = 0
+}
+
+/// A competing shape cancels a vote. Aging at 31 prevents a warmup
+/// winner from being permanent. An evicted candidate can only change
+/// test order: it cannot supply a shape, address or permission.
+@inline(never)
+priv fn note_shape(mut s:Site, shape:u32) {
+    let count = s.preference & 31
+    let index = s.preference >> 5
+    if count != 0 {
+        let winner = if index == 4 { s.inherited } else { s.shapes[index] }
+        if winner == shape {
+            if count != 31 { s.preference += 1 }
+        } else { s.preference -= 1 }
+        return
+    }
+    if shape == s.inherited { s.preference = 129; return }
+    for i in 0u32..4 {
+        if shape == s.shapes[i] { s.preference = (i.to_u8()<<5) | 1; return }
+    }
 }
 
 // An accessor hit returns NIL rather than a data address. Its pair is
@@ -305,6 +328,8 @@ struct Builder {
     kernels: Vec<Kernel> = []
     ctor: bool
     derived: bool
+    /// The text is the engine's own: see selfhost.blood.
+    selfhosted: bool = false
     this_names: Vec<u32> = []
     resource: u32 = NIL
     call_positions: Vec<(u32, u32)> = []
@@ -457,7 +482,9 @@ priv fn compile(mut rt: Runtime, number: u32) needs { jsjit.RunGenerated } fails
         if syntax.is_none() { fail rt.syntax_error("Function text changed") }
         move syntax
     } else { Option.None }
+    let selfhosted = is_selfhosted(rt, number)
     let b = build(mut rt, info)
+    if selfhosted && !b.sites.is_empty() { b.error = "Property name in internal text" }
     if !b.error.is_empty() {
         if move again is .Some(undo) { js.parse.forget(mut rt.units[info.unit].tree, move undo) }
         fail rt.syntax_error(b.error)
@@ -492,7 +519,7 @@ priv fn compile(mut rt: Runtime, number: u32) needs { jsjit.RunGenerated } fails
         if b.kernels.len() == 1 && (b.kernels[0].sum || b.kernels[0].stream) && !b.script && !b.resumable {
             rt.funcs[number].reduction = b.kernel_base.to_u16()
         }
-        if rt.funcs[number].leaf == 0 {
+        if rt.funcs[number].leaf == 0 && !selfhosted {
             rt.funcs[number].callback = simple_callback(b.code, prefix, b.high)
             if b.kernel_base != 0 && rt.funcs[number].callback && prefix == ast.arity {
                 rt.funcs[number].batch = plan_callback(mut b, prefix)
@@ -510,7 +537,7 @@ priv fn compile(mut rt: Runtime, number: u32) needs { jsjit.RunGenerated } fails
             }
         }
     }
-    rt.funcs[number].first_site = b.site_base
+    if !selfhosted { rt.funcs[number].first_site = b.site_base }
     rt.funcs[number].start = b.origin
     rt.funcs[number].end = b.here()
     rt.funcs[number].regs = b.high
@@ -1179,6 +1206,7 @@ priv fn assignment(mut b: Builder, u: Unit, n: js.ast.Node, dst: u32) {
 }
 
 priv fn call_expr(mut b: Builder, u: Unit, n: js.ast.Node, dst: u32) {
+    if b.selfhosted { selfhost_expr(mut b, u, n, dst); return }
     let f = b.reg()
     let this = b.reg()
     let callee = u.tree.nodes[n.a]
@@ -2006,6 +2034,7 @@ priv fn branch(mut b: Builder, u: Unit, id: u32, tmp: u32, when: bool, mut to: V
         }
         _ => {}
     }
+    if b.selfhosted && selfhost_branch(mut b, u, n, when, mut to) { return }
     let from = local_read(b, u, n)
     if from == NIL { expr(mut b, u, id, tmp); from = tmp }
     to.push(b.jump(if when { JT } else { JF }, from))
