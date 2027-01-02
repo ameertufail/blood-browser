@@ -4,6 +4,54 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// Only count space inside this thread's downward-growing stack. Unknown
+// bounds, including execution on a different stack, never grant extra depth.
+struct stack_bounds { uintptr_t low, high; };
+#if defined(_WIN32)
+__declspec(dllimport) void __stdcall GetCurrentThreadStackLimits(unsigned long long *low, unsigned long long *high);
+static struct stack_bounds thread_stack(void) {
+    unsigned long long low = 0, high = 0;
+    GetCurrentThreadStackLimits(&low, &high);
+    return (struct stack_bounds){low, high};
+}
+#elif defined(__APPLE__)
+#include <pthread.h>
+static struct stack_bounds thread_stack(void) {
+    pthread_t self = pthread_self();
+    uintptr_t high = (uintptr_t)pthread_get_stackaddr_np(self);
+    size_t size = pthread_get_stacksize_np(self);
+    return (struct stack_bounds){size < high ? high - size : 0, high};
+}
+#elif defined(__linux__)
+#include <pthread.h>
+static struct stack_bounds thread_stack(void) {
+    // glibc consults /proc/self/maps for the initial thread. Cache per thread.
+    static _Thread_local struct stack_bounds bounds;
+    if (bounds.high) return bounds;
+    pthread_attr_t attr;
+    void *base = NULL;
+    size_t size = 0;
+    if (pthread_getattr_np(pthread_self(), &attr)) return bounds;
+    int error = pthread_attr_getstack(&attr, &base, &size);
+    pthread_attr_destroy(&attr);
+    if (error || !base || !size || size > UINTPTR_MAX - (uintptr_t)base) return bounds;
+    bounds.high = (uintptr_t)base + size;
+    bounds.low = (uintptr_t)base;
+    return bounds;
+}
+#else
+static struct stack_bounds thread_stack(void) { return (struct stack_bounds){0, 0}; }
+#endif
+
+uint64_t bb_stack_left(void) {
+    struct stack_bounds b = thread_stack();
+    uintptr_t here = (uintptr_t)__builtin_frame_address(0);
+    if (!b.low || here <= b.low || here >= b.high) return 0;
+    // Never count more than the first 64 MiB, even with unlimited rlimit.
+    if (b.high - b.low > (64u << 20)) b.low = b.high - (64u << 20);
+    return here > b.low ? here - b.low : 0;
+}
+
 // Mirror the two repr(C) types in generated.blood on every target.
 struct entry { uint64_t generation, offset, address; };
 struct result { uint64_t value, ok; };
@@ -24,25 +72,12 @@ struct tuning { uint64_t heat, exit_cost, saves, window, trials; _Bool poison; u
 // Cache bounds, not a pointer into a caller's frame. Linux x86-64 grows
 // downwards; pthread_getattr_np also accounts for the main thread's rlimit.
 enum { STACK_RESERVE = 2 * 1024 * 1024 };
-static _Thread_local uintptr_t stack_floor, stack_top;
-
-static int stack_bounds(void) {
-    pthread_attr_t attr;
-    void *base;
-    size_t size;
-    if (pthread_getattr_np(pthread_self(), &attr)) return 0;
-    int error = pthread_attr_getstack(&attr, &base, &size);
-    pthread_attr_destroy(&attr);
-    if (error || size <= STACK_RESERVE || (uintptr_t)base > UINTPTR_MAX - size) return 0;
-    stack_floor = (uintptr_t)base + STACK_RESERVE;
-    stack_top = (uintptr_t)base + size;
-    return 1;
-}
-
+// Unlike bb_stack_left, the baseline driver checks the actual bounds
+// without the 64 MiB cap, and must refuse when they are unavailable.
 int32_t bb_process_stack_room(void) {
-    if (!stack_top && !stack_bounds()) return 0;
+    struct stack_bounds b = thread_stack();
     uintptr_t here = (uintptr_t)&here;
-    return here >= stack_floor && here < stack_top;
+    return b.low && here >= b.low && here < b.high && here - b.low >= STACK_RESERVE;
 }
 
 // The root claims one OS thread once, before starting any workers. Never

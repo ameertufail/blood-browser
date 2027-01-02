@@ -14,6 +14,8 @@ int32_t bb_kernel_permitted(void) { return 1; }
 
 static void *small_stack(void *unused) {
     assert(!bb_process_stack_room());
+    uint64_t left = bb_stack_left();
+    assert(left && left < STACK_RESERVE / 2);
     return NULL;
 }
 
@@ -61,6 +63,7 @@ int main(void) {
     uint64_t w[WORDS];
     assert(!bb_code_invoke(&code).ok);
     assert(bb_process_stack_room());
+    assert(bb_stack_left() >= STACK_RESERVE && bb_stack_left() <= (64u << 20));
     pthread_attr_t small;
     pthread_t thread;
     assert(!pthread_attr_init(&small));

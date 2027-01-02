@@ -200,6 +200,12 @@ test "collections run inside a script, its callbacks and its jobs" {
     }
 }
 
+test "small stacks keep the baseline unwind reserve within the native limit" {
+    assert short_stack_space(.Some(EARLY_STACK_RESERVE - 1))
+    assert !short_stack_space(.Some(EARLY_STACK_RESERVE))
+    assert !short_stack_space(.None)
+}
+
 /// A stack with exactly as much left as the guard keeps free, and one with a byte less.
 priv layer RoomyStack: jsjit.RunGenerated {
     fn enabled() -> bool { false }
