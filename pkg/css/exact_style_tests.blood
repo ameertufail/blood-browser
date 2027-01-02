@@ -1,0 +1,76 @@
+namespace css
+
+/// Write the `style` attribute of `n` as `element.style.cssText = text` does.
+priv fn write_style(mut d: dom.Document, n: base.NodeId, text: str) {
+    let decls = Decls.parse(text)
+    let shown = decls.serialize()
+    d.set_exact_style(n, shown, decls.exact())
+    d.set_attr(n, base.atom.STYLE, shown)
+}
+priv fn height_of(st: Styles, n: base.NodeId) -> f32 {
+    if st.pool[st.of_node[n.ix]].height is .Len(.Px(v)) { v } else { -1.0 }
+}
+
+test "a value's full text has every digit that the six-digit text lacks" {
+    let d = Decls.parse("height:1234567px;width:33.3333333%;transform:translate(1234567.5px,-1e-7em) scale(.5);margin-top:calc(-1234567px + 1em);z-index:16777217;top:12.125px;color:rgb(1 2 3 / .123456789)")
+    assert d.exact() == "height: 1234567px; width: 33.3333333%; transform: translate(1234567.5px, -1e-07em) scale(0.5); margin-top: calc(1em - 1234567px);"
+    assert Decls.parse(d.exact()).exact() == d.exact()
+    assert d.get("height") == "1.23457e+06px"
+    let sides = Decls.parse("padding:1234567px 0 !important;height:1234567px;order:1234567")
+    let full = sides.serialize(true)
+    assert Decls.parse(full).exact() == sides.exact() && Decls.parse(full).serialize() == sides.serialize()
+    assert Decls.parse("padding:1px 0;color:red").serialize(true) == "padding: 1px 0px; color: red;"
+}
+
+test "the cascade takes exact numbers, and a write that changes only those is a change" {
+    for log in [false, true] {
+        let d = dom.Document.new()
+        let up = d.create_element("div")
+        d.append(d.root, up)
+        let a = d.create_element("p")
+        let b = d.create_element("p")
+        let c = d.create_element("p")
+        for n in [a, b, c] { d.append(up, n) }
+        write_style(mut d, a, "height:1234567px")
+        write_style(mut d, b, "height:1234568px")
+        write_style(mut d, c, "height:1234567px")
+        let e = Engine.new(Media {})
+        e.set_selective_updates(true)
+        let st = e.style_all(mut d)
+        d.log_mutations = log
+        assert height_of(st, a) == 1234567.0 && height_of(st, b) == 1234568.0
+        assert st.of_node[a.ix] == st.of_node[c.ix] && st.of_node[a.ix] != st.of_node[b.ix]
+        write_style(mut d, a, "height:1234568px")
+        assert !e.unchanged(d, mut st)
+        e.restyle(mut d, mut st)
+        assert height_of(st, a) == 1234568.0
+        // Exactly what the text says.
+        write_style(mut d, a, "height:1234570px")
+        assert d.exact_style(a) == ""
+        e.restyle(mut d, mut st)
+        assert height_of(st, a) == 1234570.0
+    }
+}
+
+test "exact numbers go with a clone and a graft, and end with the attribute's text" {
+    let d = dom.Document.new()
+    let a = d.create_element("p")
+    d.append(d.root, a)
+    write_style(mut d, a, "margin:1234567px 0 1234568px")
+    let text = base.own(d.attr(a, base.atom.STYLE) ?? "")
+    let exact = "margin-top: 1234567px; margin-bottom: 1234568px;"
+    assert d.exact_style(a) == exact
+    let c = d.clone_tree(a, d.root)
+    assert d.exact_style(c) == exact
+    let other = dom.Document.new()
+    let g = other.graft(d, a)
+    assert other.exact_style(g) == exact
+    d.set_attr(a, base.atom.STYLE, text)
+    assert d.exact_style(a) == exact
+    d.set_attr(a, base.atom.STYLE, "margin:0")
+    d.set_attr(a, base.atom.STYLE, text)
+    assert d.exact_style(a) == ""
+    d.remove_attr(c, base.atom.STYLE, .None)
+    d.set_attr(c, base.atom.STYLE, text)
+    assert d.exact_style(c) == ""
+}
