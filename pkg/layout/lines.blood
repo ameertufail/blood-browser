@@ -1256,6 +1256,9 @@ priv fn Ctx.place_line(mut c: Ctx, k: Cont, q: Ifc, p0: Pos, fill: Fill, l: f32,
         let top = sb + b.shift - t.ascent - border.t - padding.t
         let h = t.ascent + t.descent + border.t + padding.t + border.b + padding.b
         c.t.frags[b.frag].x += dx + b.rx
+        // Negative margins can pull the end of the content before its start. The box then has no width
+        // and stays at its start, and what follows is still pulled back.
+        c.t.frags[b.frag].w = fmax(c.t.frags[b.frag].w, 0.0)
         // A margin alone takes inline space, but contributes no font
         // box to an otherwise empty quirks line.
         if c.quirky_lines && !b.counted && up + down == 0.0 && c.t.frags[b.frag].w == 0.0 {
@@ -1370,7 +1373,7 @@ priv fn Ctx.stretch_spaces(mut c: Ctx, by: f32) {
 }
 
 /// Put the pieces of the line in visual order (UAX 9, rule L2) and give them their places again.
-/// An inline box whose content is split visually gets one fragment that spans all of it.
+/// An inline box whose content is split visually gets one fragment, from its first piece to its last.
 priv fn Ctx.reorder(mut c: Ctx, q: Ifc, width: f32) {
     let n = c.pieces.len()
     if n == 0 { return }
@@ -1409,12 +1412,12 @@ priv fn Ctx.reorder(mut c: Ctx, q: Ifc, width: f32) {
     }
     for j in 1..c.ibs.len() {
         c.t.frags[c.ibs[j].frag].x = FAR
-        c.t.frags[c.ibs[j].frag].w = 0.0 - FAR
     }
     let x: f32 = 0.0
     for o in ord {
         let pc = c.pieces[o]
         let odd = pc.level % 2 == 1
+        let start = x
         let from = x
         let to = x
         match pc.kind {
@@ -1460,10 +1463,13 @@ priv fn Ctx.reorder(mut c: Ctx, q: Ifc, width: f32) {
         let ib = pc.ib
         while ib != 0 {
             let fr = c.ibs[ib].frag
-            if from < c.t.frags[fr].x { c.t.frags[fr].x = from }
+            if c.t.frags[fr].x >= FAR { c.t.frags[fr].x = from }
             // `w` holds the right edge until the end.
-            if to > c.t.frags[fr].w { c.t.frags[fr].w = to }
+            c.t.frags[fr].w = to
             ib = c.ibs[ib].up
+            // The boxes around it hold its margins too.
+            from = start
+            to = x
         }
     }
     for j in 1..c.ibs.len() {

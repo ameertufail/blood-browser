@@ -1,0 +1,84 @@
+namespace web
+
+/// Left edge and width of the first `#t` and `#p` of every section, from the section's left edge.
+/// All numbers in these tests are Edge's.
+priv fn inline_spans(mut rt: js.Runtime, body: str) -> str needs { jsjit.RunGenerated } {
+    lab(mut rt, "<!doctype html><style>body{margin:0;font:16px/20px Arial}section{position:absolute;left:50px;top:40px;width:200px}i{display:inline-block;width:16px;height:16px}</style>$body")
+    run(mut rt, """
+        [...document.querySelectorAll('section')].map(s => [...s.querySelectorAll('.p,.t')].map(e =>
+            [...e.getClientRects()].map(r => (r.x - 50) + ':' + r.width).join('|')).join(' ')).join(', ')
+        """)
+}
+
+test "geometry: an inline box that negative margins pull together has no width, not a negative one" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, """
+        <!doctype html><body style="margin:0 50px"><h2><a id=a href="?"><svg width=16 height=16 style="margin-left:-20px"></svg></a><i id=b style="display:inline-block;width:10px"></i></h2>
+    """)
+    assert run(mut rt, "var r = a.getClientRects()[0]; [a.offsetWidth, r.left, r.right, r.width]") == "0,50,50,0"
+    assert run(mut rt, "r = a.getBoundingClientRect(); [r.left, r.right, r.width, r.height > 0]") == "50,50,0,true"
+    // What follows is still pulled back.
+    assert run(mut rt, "b.getBoundingClientRect().left") == "46"
+    }
+}
+
+test "geometry: negative margins in, around and across inline boxes" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    assert inline_spans(mut rt, """
+        <section><a class=t><i style="margin-right:-20px"></i></a><i></i></section>
+        <section><a class=t><i style="margin-left:-10px"></i></a><i></i></section>
+        <section><a class=t><i></i><i style="margin-left:-50px"></i></a><i></i></section>
+        <section><b class=p><a class=t><i style="margin-left:-20px"></i></a><i></i></b></section>
+        <section><b class=p><i></i><a class=t><i style="margin-left:-20px"></i></a></b></section>
+        <section><a class=t style="padding:0 3px;border:solid;border-width:0 1px"><i style="margin-left:-30px"></i></a></section>
+        <section><b class=p><a class=t style="margin-left:-5px"></a></b><i></i></section>
+        <section><b class=p><i style="margin-left:-20px"></i><br><i></i></b></section>
+        <section><b class=p style="-webkit-box-decoration-break:clone;padding:0 2px"><i style="margin-left:-30px"></i><br><i></i></b></section>
+        <section><div style="text-align:center"><a class=t><i style="margin-left:-20px"></i></a><i></i></div></section>
+        <section><a class=t style="position:relative;left:7px"><i style="margin-left:-20px"></i></a></section>
+    """) == "0:0, 0:6, 0:0, 0:12 0:0, 0:12 16:0, 0:0, 0:0 -5:0, 0:0|0:16, 0:0|0:20, 94:0, 7:0"
+    }
+}
+
+test "geometry: negative margins of inline boxes in right-to-left and mixed lines" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    assert inline_spans(mut rt, """
+        <section dir=rtl><a class=t><i style="margin-left:-20px"></i></a><i></i></section>
+        <section dir=rtl><a class=t><i style="margin-right:-20px"></i></a><i></i></section>
+        <section dir=rtl><a class=t><i style="margin-right:-10px"></i></a><i></i></section>
+        <section dir=rtl><a class=t><i></i><i style="margin-right:-50px"></i></a><i></i></section>
+        <section dir=rtl><a class=t><i></i><i style="margin-right:-20px"></i></a><i></i></section>
+        <section dir=rtl><a class=t style="padding:0 3px"><i style="margin-right:-30px"></i></a><i></i></section>
+        <section dir=rtl><b class=p><i></i><a class=t><i style="margin-right:-20px"></i></a></b><i></i></section>
+        <section dir=rtl><b class=p><i></i><br><a class=t style="margin:0 -10px"><i></i></a></b><i></i></section>
+        <section><a class=t><i></i><i style="margin-left:-50px"></i></a><i></i><bdo dir=rtl><i></i><i></i></bdo></section>
+        <section dir=rtl><bdo dir=ltr><a class=t><i style="margin-left:-20px"></i></a><i></i></bdo></section>
+    """) == "204:0, 204:0, 194:6, 218:0, 188:12, 208:0, 188:12 188:0, 184:16|204:0 194:16, 0:0, 188:0"
+    }
+}
+
+test "geometry: negative margins of inline boxes in vertical lines and quirks mode" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, """
+        <!doctype html><style>body{margin:0}div{position:absolute;top:40px;height:100px}i{display:inline-block;width:16px;height:16px}</style>
+        <div style="writing-mode:vertical-rl"><a class=t><i style="margin-top:-20px"></i></a><i></i></div>
+        <div style="writing-mode:sideways-lr"><a class=t><i style="margin-bottom:-20px"></i></a><i></i></div>
+    """)
+    assert run(mut rt, "[...document.querySelectorAll('.t')].map(e => [e.getBoundingClientRect().y, e.offsetHeight]).join(' ')") == "40,0 140,0"
+    }
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    // A negative margin alone gives an empty box no height in quirks mode.
+    lab(mut rt, "<body style='margin:0'><b id=p><a id=t style='margin-left:-5px'></a></b>")
+    assert run(mut rt, "[p, t].map(e => [e.offsetLeft, e.offsetWidth, e.offsetHeight]).join(' ')") == "0,0,0 -5,0,0"
+    }
+}
