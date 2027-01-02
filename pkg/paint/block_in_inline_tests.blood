@@ -1,0 +1,77 @@
+namespace paint
+
+/// `<body><b><span><div></div></span></b></body>` at 10,10 in a white page of 100 by 120.
+/// The `div` is 40 high.
+priv fn interrupted(rules: str) -> raster.Bitmap {
+    let d = dom.Document.new()
+    let h = d.create_element("html")
+    d.append(d.root, h)
+    let body = d.create_element("body")
+    d.append(h, body)
+    let outer = d.create_element("b")
+    d.append(body, outer)
+    let span = d.create_element("span")
+    d.append(outer, span)
+    let div = d.create_element("div")
+    d.append(span, div)
+    let e = css.Engine.new(css.Media {})
+    e.set_sheets([css.parse_sheet("html,body,div{display:block;margin:0}body{margin:10px;line-height:20px}div{height:40px}${rules}", "")])
+    let st = e.style_all(mut d)
+    let db = fonts.FontDb.new()
+    let t = layout.run(d, st, mut db, Map.new(), layout.Options { viewport: base.Size { w: 100.0, h: 120.0 } })
+    render(t, d, st, mut db, Images.new(), Options { clip: rect(0.0, 0.0, 100.0, 120.0) })
+}
+
+priv const RED: base.Color = base.Color { r: 255, g: 0, b: 0, a: 255 }
+priv const BLUE: base.Color = base.Color { r: 0, g: 0, b: 255, a: 255 }
+
+test "an inline box paints no background over or beside a block inside it" {
+    let seen = interrupted("span{background:#f00}div{background:#00f;width:30px}")
+    assert pixel(seen, 20, 30) == BLUE
+    assert pixel(seen, 70, 30) == base.WHITE
+    let clear = interrupted("span{background:#f00}")
+    assert pixel(clear, 20, 30) == base.WHITE
+    let nested = interrupted("b{background:#0f0}span{background:#f00}")
+    assert pixel(nested, 20, 30) == base.WHITE
+}
+
+test "a positioned inline box paints no background over a block inside it" {
+    let seen = interrupted("span{background:#f00;position:relative}div{background:#00f;width:30px}")
+    assert pixel(seen, 20, 30) == BLUE
+    assert pixel(seen, 70, 30) == base.WHITE
+}
+
+test "an inline box draws no outline or shadow around a block inside it" {
+    let outline = interrupted("span{outline:4px solid #f00}")
+    assert pixel(outline, 50, 8) == base.WHITE && pixel(outline, 50, 52) == base.WHITE
+    let shadow = interrupted("span{box-shadow:0 0 0 4px #f00}")
+    assert pixel(shadow, 50, 8) == base.WHITE && pixel(shadow, 92, 30) == base.WHITE
+    let inset = interrupted("span{box-shadow:inset 0 0 0 4px #f00}")
+    assert pixel(inset, 50, 12) == base.WHITE
+}
+
+test "an empty fragment of an inline box beside or around a block has no outline" {
+    for style in ["solid", "auto"] {
+        let b = interrupted("span{outline:4px ${style} #f00}")
+        assert pixel(b, 13, 13) == base.WHITE
+    }
+    let flat = interrupted("span{outline:4px auto #f00}div{height:0}")
+    assert pixel(flat, 50, 8) == base.WHITE && pixel(flat, 50, 12) == base.WHITE
+}
+
+test "a focus ring still goes around a block inside an inline box" {
+    let b = interrupted("span{outline:4px auto #f00;background:#0f0}")
+    assert pixel(b, 50, 10) == RED && pixel(b, 50, 49) == RED
+    assert pixel(b, 50, 30) == base.WHITE
+}
+
+test "the parts of an inline box before and after a block keep their background" {
+    for clone in ["", "span{box-decoration-break:clone}"] {
+        let b = interrupted("span{background:#f00;padding:5px 10px}div{background:#00f;margin:10px 0}${clone}")
+        // Lines of 20 pixels on both sides, with 10 between them and the block.
+        assert pixel(b, 15, 20) == RED && pixel(b, 70, 20) == base.WHITE
+        assert pixel(b, 70, 35) == base.WHITE
+        assert pixel(b, 15, 60) == BLUE && pixel(b, 70, 60) == BLUE
+        assert pixel(b, 15, 100) == RED && pixel(b, 70, 100) == base.WHITE
+    }
+}

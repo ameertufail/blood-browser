@@ -202,10 +202,15 @@ priv fn layers(st: css.Styles, ix: u32, mask: bool, current: base.Color) -> Vec<
     out
 }
 
+/// Is it `outline-style: auto`, the focus ring?
+priv fn auto_outline(st: css.Styles, ix: u32) -> bool {
+    resolved(st,ix,css.prop.OUTLINE_STYLE) is .Some(css.Val.Kw(css.kw.AUTO))
+}
+
 priv fn lower_paint(st: css.Styles, ix: u32) -> Option<css.ComputedStyle> {
     if ix >= st.resolved.len() || ix >= st.pool.len() { return .None }
-    let auto_outline = resolved(st,ix,css.prop.OUTLINE_STYLE) is .Some(css.Val.Kw(css.kw.AUTO))
-    let needed = auto_outline
+    let ring = auto_outline(st,ix)
+    let needed = ring
     for key in st.resolved[ix].props.keys_view() {
         if key is css.prop.TRANSFORM | css.prop.TRANSLATE | css.prop.SCALE | css.prop.ROTATE | css.prop.FILTER
             | css.prop.BACKGROUND_IMAGE | css.prop.MASK_IMAGE | css.prop.BOX_SHADOW | css.prop.MIX_BLEND_MODE | css.prop.BACKDROP_FILTER { needed = true; break }
@@ -213,7 +218,7 @@ priv fn lower_paint(st: css.Styles, ix: u32) -> Option<css.ComputedStyle> {
     if !needed { return .None }
     let s = st.pool[ix].clone()
     let c = st.texts[s.text].color
-    if auto_outline {
+    if ring {
         // Platform focus rings straddle the border edge. The computed
         // CSS longhands retain the author's width and offset.
         s.outline.style = .Solid
