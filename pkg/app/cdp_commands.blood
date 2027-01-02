@@ -250,7 +250,10 @@ priv fn page_domain(mut c: Cdp, mut p: web.Page, session: u32, id: i64, method: 
         "Page.setDocumentContent" => {
             let loader = c.frames[0].loader.clone()
             let url = c.frames[0].url.clone()
+            // The same page to Chrome, so it stays zoomed.
+            let zoom = p.host.view.page_scale
             replace_document(mut c, mut p, url, loader)
+            p.host.view.page_scale = zoom
             let _ = p.host.set_content(j_str(v, "html"), url)
             c.committed(mut p, 0)
         }
